@@ -1,7 +1,8 @@
 from .provider import OvmsProvider
+from .manager import resolve
 
 
-_provider = OvmsProvider()
+_provider = OvmsProvider(resolve)
 
 
 def register(ctx):

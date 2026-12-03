@@ -19,6 +19,12 @@ internal static class EndpointIdentity
         if (connected.LocalEndPoint is not IPEndPoint local || !local.Address.Equals(IPAddress.Loopback) ||
             connected.RemoteEndPoint is not IPEndPoint remote || !remote.Address.Equals(IPAddress.Loopback) ||
             remote.Port != port || process.HasExited) return false;
+        return Matches(process, local.Port, port, null);
+    }
+
+    internal static bool Matches(Process process, int localPort, int port, Process? client)
+    {
+        if (process.HasExited || client?.HasExited == true) return false;
         int size = 0;
         const uint more = 122;
         if (GetExtendedTcpTable(null, ref size, false, 2, 5, 0) != more) return false;
@@ -30,15 +36,21 @@ internal static class EndpointIdentity
             if (result != 0) return false;
             int count = BitConverter.ToInt32(bytes);
             if (count < 0 || count > (bytes.Length - 4) / 24) return false;
+            bool serverFound = false, clientFound = client == null;
             for (int index = 0; index < count; index++)
             {
                 var row = bytes.AsSpan(4 + index * 24, 24);
                 if (BinaryPrimitives.ReadInt32LittleEndian(row) == 5 &&
-                    row[4..8].SequenceEqual(IPAddress.Loopback.GetAddressBytes()) && row[12..16].SequenceEqual(row[4..8]) &&
-                    BinaryPrimitives.ReadUInt16BigEndian(row[8..]) == port && BinaryPrimitives.ReadUInt16BigEndian(row[16..]) == local.Port &&
-                    BinaryPrimitives.ReadInt32LittleEndian(row[20..]) == process.Id) return !process.HasExited;
+                    row[4..8].SequenceEqual(IPAddress.Loopback.GetAddressBytes()) && row[12..16].SequenceEqual(row[4..8]))
+                {
+                    var source = BinaryPrimitives.ReadUInt16BigEndian(row[8..]);
+                    var destination = BinaryPrimitives.ReadUInt16BigEndian(row[16..]);
+                    var owner = BinaryPrimitives.ReadInt32LittleEndian(row[20..]);
+                    serverFound |= source == port && destination == localPort && owner == process.Id;
+                    clientFound |= source == localPort && destination == port && owner == client?.Id;
+                }
             }
-            return false;
+            return serverFound && clientFound && !process.HasExited && client?.HasExited != true;
         }
         return false;
     }

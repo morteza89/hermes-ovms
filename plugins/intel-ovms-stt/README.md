@@ -1,5 +1,7 @@
 # intel-ovms-stt: recorded-file prototype
 
+**Update:** [2C.2](../../experiments/2C.2/process-enrollment.md) qualified the registered provider with the Windows process-enrollment resolver in one isolated development configuration. Without independent enrollment it remains unavailable. The prototype results below describe the earlier baseline.
+
 **0.5B.2: offline prototype passed; deployment blocked.** This is a Hermes provider for recorded files, not a server, microphone session, installer or Desktop interceptor. Its normal entry point registers an **unavailable** provider until a trusted manager adapter exists. A URL in a profile or environment variable cannot enable uploads.
 
 ## Hermes contract

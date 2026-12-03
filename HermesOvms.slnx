@@ -1,4 +1,9 @@
 <Solution>
+  <Folder Name="/experiments/" />
+  <Folder Name="/experiments/2C.2/" />
+  <Folder Name="/experiments/2C.2/host/">
+    <Project Path="experiments/2C.2/host/Host.csproj" />
+  </Folder>
   <Folder Name="/src/" />
   <Folder Name="/tests/" />
   <Folder Name="/tests/runtime/" />

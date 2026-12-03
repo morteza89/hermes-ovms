@@ -1,0 +1,3 @@
+name: ovms-peer-probe
+version: 0.1.0
+description: Measure the Windows process boundary of a packaged Hermes CLI launch.

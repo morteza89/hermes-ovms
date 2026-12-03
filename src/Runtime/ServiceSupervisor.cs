@@ -45,6 +45,12 @@ public sealed class ServiceSupervisor : IOvmsLifecycle, IAsyncDisposable
         }
     }
 
+    internal bool ApprovesWorkerConnection(EndpointGeneration candidate, Process worker, int localPort)
+    {
+        lock (gate) return Current == candidate && candidate.Service == ServiceKind.Whisper && child != null &&
+            EndpointIdentity.Matches(child, localPort, config.RestPort, worker);
+    }
+
     private void Change(ServiceState next, RuntimeReason reason, int attempt)
     {
         lock (gate)
