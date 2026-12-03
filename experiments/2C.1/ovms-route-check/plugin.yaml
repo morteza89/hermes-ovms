@@ -1,0 +1,3 @@
+name: ovms-route-check
+version: 0.1.0
+description: Isolated recorded-file acceptance command for the packaged Hermes runtime.
