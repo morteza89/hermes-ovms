@@ -1,4 +1,9 @@
 <Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/runtime/" />
   <Project Path="src/Foundation/Foundation.csproj" />
+  <Project Path="src/Runtime/Runtime.csproj" />
   <Project Path="tests/unit/Unit.csproj" />
+  <Project Path="tests/runtime/RuntimeCases.csproj" />
 </Solution>
