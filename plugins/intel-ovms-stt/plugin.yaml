@@ -1,0 +1,3 @@
+name: intel-ovms-stt
+version: 0.1.0
+description: Recorded-file transcription through a manager-approved local OVMS Whisper listener.
