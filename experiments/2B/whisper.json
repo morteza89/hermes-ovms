@@ -1,0 +1,9 @@
+{
+  "model_config_list": [],
+  "mediapipe_config_list": [
+    {
+      "name": "whisper-large-v3-turbo-fp16-ov",
+      "base_path": "obj/v2026.5.0/models/0250c28d68c7c10d6b5cb39707e876c0c66ab6f8"
+    }
+  ]
+}
