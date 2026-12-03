@@ -72,6 +72,18 @@ internal static class TransactionFiles
     [DllImport("kernel32.dll")]
     private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, ref byte disposition, uint size);
 
+    internal static FileStream OpenOwnedRead(string path, Guid operation, string role, string expectedIdentity)
+    {
+        var handle = CreateFileW(path, 0x80000000, FileShare.Read, IntPtr.Zero, FileMode.Open, 0x00200000, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new IOException("Cannot open verified read candidate.");
+            RequireOwner(handle, path, operation, role, expectedIdentity);
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
     internal static void DeleteOwned(string path, Guid operation, string role, string? expectedIdentity = null)
     {
         const uint deleteAndReadAttributes = 0x10080, openReparsePoint = 0x00200000;

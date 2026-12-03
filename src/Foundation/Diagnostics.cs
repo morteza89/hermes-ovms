@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace HermesOvms.Installer;
 
-public enum DiagnosticEvent { InventoryRead, ManifestRead, DownloadRetry, ArtifactStaged, ArtifactReused, StageFailed, TransactionStopped, TransactionValidated, TransactionJournalRejected, TransactionOwnershipConflict, TransactionIntegrityMismatch }
+public enum DiagnosticEvent { InventoryRead, ManifestRead, DownloadRetry, ArtifactStaged, ArtifactReused, StageFailed, TransactionStopped, TransactionValidated, TransactionJournalRejected, TransactionOwnershipConflict, TransactionIntegrityMismatch, InspectionDenied }
 public interface IDiagnostics { void Write(DiagnosticEvent eventId, Exception? failure = null); }
 
 public sealed class JsonDiagnostics(TextWriter output) : IDiagnostics

@@ -2,7 +2,7 @@
 
 Proposed product, not an implemented installer. The package and inference layers must remain independently testable.
 
-**Build baseline.** The Foundation library and its executable unit tests both target .NET 10 LTS (`net10.0`).
+**Build baseline.** Foundation and its executable unit tests target Windows on .NET 10 LTS (`net10.0-windows`). For 1C.1, the installed `Microsoft.WindowsDesktop.App.Ref` targeting pack provides `System.Security.Cryptography.Pkcs`; the matching Windows Desktop shared runtime is required to run it. No UI, external package reference or new NuGet feed is involved. See the [fixture trust policy](artifact-trust-policy.md) and [verified-reader boundary](verified-consumption.md).
 
 **Artifact staging (1B.1).** `ArtifactDownloader` streams HTTPS into a caller-provided stream. The default transport uses platform TLS validation, no redirects, proxy or cookies. The injected message handler is a trusted test boundary: tests supply synthetic responses, not a redirect-following HTTP client. A configurable deadline includes headers, body and retry delays. At most five attempts are permitted (default three); selected connection/read failures and HTTP 408, 429, 500, 502, 503 and 504 can retry. A retry rewinds append-only seekable output; staging always supplies an empty private file. The declared size must fit the configured cap; the transfer counts actual bytes regardless of Content-Length.
 

@@ -1,5 +1,7 @@
 # Verified consumption: 1C.0 review proposal
 
+**1C.1 implementation status.** `VerifiedReader.OpenAsync` accepts only an authority-issued `ApprovedTarget`, operation GUID and `InspectBytes`. Under the directory mutex it checks the accepted floor, full target fingerprint, clock and committed operation; it will not repair an incomplete transaction. It opens the leaf read-only with `OPEN_EXISTING`, `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_SHARE_READ`, checks physical identity and the operation receipt, verifies size and SHA-256, then rewinds that same stream. A model LFS pointer is not accepted as model bytes. `VerifiedReadLease.Read(Span<byte>)` exposes only sequential bounded reads, not a path, stream, write API or raw handle. The lease retains independent ancestor guards until disposal/cancellation but not the manager mutex. Freshness is checked at issuance, not on every byte. Existing raw staging and transaction APIs remain compatibility/cache APIs, not inspection authorization. The Windows limits and unqualified external handoffs below still apply.
+
 **Decision requested:** authorize a read of one approved artifact through the same file handle used to check it. Do not authorize a pathname. In 1C.1 the only supported use would be read-only inspection of synthetic fixture bytes. No production code, package deployment, execution or extraction is approved here.
 
 ## The current gap

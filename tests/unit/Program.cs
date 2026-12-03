@@ -13,6 +13,7 @@ internal static partial class Tests
     private sealed record Fixture(Machine Machine) : IMachineInventory { public Machine Read() => Machine; }
     private static int Main(string[] args)
     {
+        if (args is ["--trust-probe", var probeRoot, var mode, var value]) return TrustProbe(probeRoot, mode, value);
         if (args is ["--transaction-probe", var root, var point, var phase] && OperatingSystem.IsWindows())
             return TransactionProbe(root, point, phase);
         if (args is ["--inventory-smoke"] && OperatingSystem.IsWindows())
@@ -31,6 +32,7 @@ internal static partial class Tests
         Check("missing Intel GPU", () => Require(Inspect(machine with { Adapters = [new Adapter(@"PCI\VEN_FFFF&DEV_0000", "1.0")] }) == PrerequisiteResult.MissingIntelGpu));
         Check("detected Intel GPU is not automatically qualified", () => Require(Inspect(machine) == PrerequisiteResult.IntelGpuNotQualified && Inspect(machine, gpu with { DriverVersion = "2.0" }) == PrerequisiteResult.IntelGpuNotQualified));
         ManifestTests();
+        TrustCases();
         ArtifactTests();
         Check("external policy selects only its configured driver pair", () =>
         {

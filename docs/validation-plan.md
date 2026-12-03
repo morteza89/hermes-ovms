@@ -81,7 +81,7 @@ BLOCKED / not qualified: publisher authenticity, power interruption, hostile sam
 
 ### Proposed 1C.1 offline acceptance
 
-1C.0 is a document review only. The 55/0 result above remains historical evidence for 1B.2, not a 1C.1 result. All tests below are **proposed / not run**, pending separate approval. Use .NET 10, an injected clock, in-memory fixture signing keys/certificates or reviewed test vectors, injected transport, and private temporary NTFS roots. No real artifacts, chain retrieval, store enrollment, external feeds or production trust pins. Re-run all 55 existing tests unchanged; keep SDK telemetry and certificate generation disabled as above.
+1C.0 was a document review only. The following criteria were subsequently exercised for 1C.1 with .NET 10, an injected clock, ephemeral fixture signing keys/certificates, injected transport and private temporary NTFS roots. The 55/0 result above remains historical evidence for 1B.2.
 
 | ID | Fixture / action | Required observation |
 |---|---|---|
@@ -103,3 +103,30 @@ BLOCKED / not qualified: publisher authenticity, power interruption, hostile sam
 | T16 | Pass an archive/script-named inert fixture to each unsupported consumer type. | No extraction, process launch, package activation, installation or shell fallback. Repeat existing recovery tests without changing their meaning. |
 
 **Separately blocked:** production signing custody/bootstrap and revocation distribution, a qualified upstream OVMS attestation, per-model licensing, live Windows chain/timestamp/revocation decisions, App Installer refetch/consent/update registration, Store reuse, actual DLL/image loading, supported-build filesystem behavior, hostile privileged processes and power-loss durability. These require operational evidence, approved Windows VM/real-host qualification where appropriate, or an explicitly narrower threat model. 1C.0 neither passes these gates nor authorizes 1C.1.
+
+### 1C.1 execution evidence (2026-12-03)
+
+Final `dotnet build HermesOvms.slnx --no-restore --no-incremental --tl:off`: build succeeded, 0 warnings, 0 errors, 1.30 seconds. `dotnet run --project tests/unit --no-build`: **73 passed, 0 failed** (55 prior tests, T01-T16 plus two additional checks). Installed .NET 10 Windows Desktop reference pack/runtime 10.0.15; SDK telemetry and first-run certificate generation disabled. No external package feeds, deployments, artifact downloads, certificate-store changes or real publisher decisions.
+
+| Actual runner output (1C.1 cases) |
+|---|
+| PASS T01 authorized detached CMS pins exact public key and target |
+| PASS T02 detached bytes, signature swaps, attached and missing CMS |
+| PASS T03 unauthorized same-name signer, denied pin, weak key, algorithm and multiple signers |
+| PASS T04 signed malformed, ambiguous, wrong audience and oversized inputs |
+| PASS T05 validity interval, fixed clock and exclusive expiry |
+| PASS T06 exact bootstrap, idempotent replay, equivocation and corrupt floor |
+| PASS T07 monotonic floor across restart, removal and target downgrade |
+| PASS T08 rotation, concurrent floor acceptance and interrupted publication |
+| PASS T09 Hermes synthetic identity and channel policy fail closed |
+| PASS T10 OVMS source and evidence never imply upstream signature |
+| PASS T11 models require complete pinned data set and reviewed permissions |
+| PASS T12 only a current issued target and matching committed operation give bounded reads |
+| PASS T13 tampering, equal-byte substitution, missing receipt, hard link and reparse paths denied |
+| PASS T14 incompatible writers and subprocess write/delete/rename/replace/ancestor moves denied |
+| PASS T15 cancellation during actual hashing and inspection releases handles |
+| PASS T16 execution extraction and installation refused for archive-named fixture |
+| PASS signed digest cannot authorize a different committed artifact |
+| PASS signed model LFS pointer rejected even when its own hash matches |
+
+The restart test launches a fresh process against the accepted floor; sharing tests launch separate processes against a live lease. Floor fault injection interrupts before rename, not a simulated power cut. No pending publication returns an approval. Public fixture identity/policy decisions are not evidence of real-world signer authorization, license rights or safe deployment.
