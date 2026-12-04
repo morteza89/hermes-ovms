@@ -131,7 +131,7 @@ public sealed class ConfigurationManager
                 notes.Add("Preserved user-edited model selection as a pair.");
             } else foreach(var key in pair)Restore(key);
             Restore("stt.provider");
-            if(action==IntegrationAction.Remove){Restore("plugins.enabled");if(doc.Node("model.provider") is YamlScalarNode selected && string.Equals(selected.Value?.Trim().Replace(' ','-'),"custom:"+profile.Provider,StringComparison.OrdinalIgnoreCase))notes.Add("Preserved provider referenced by current model selection.");else Restore(providerPath);}
+            if(action==IntegrationAction.Remove){Restore("plugins.enabled");if(doc.Node("model") is YamlMappingNode && doc.Node("model.provider") is YamlScalarNode selected && string.Equals(selected.Value?.Trim().Replace(' ','-'),"custom:"+profile.Provider,StringComparison.OrdinalIgnoreCase))notes.Add("Preserved provider referenced by current model selection.");else Restore(providerPath);}
             foreach(var key in receipt.Parents.ToArray())
                 if(doc.Node(key) is YamlScalarNode {Value:null or ""}){doc.Set(key,null);receipt.Parents.Remove(key);}
         }

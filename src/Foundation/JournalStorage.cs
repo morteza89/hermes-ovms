@@ -20,13 +20,20 @@ internal sealed class JournalStorage(string root, Artifact artifact, Action<Tran
 
     internal void Load()
     {
+        if (TransactionFiles.Present(Pending) && TransactionFiles.HasPublicationPair(Pending))
+        {
+            OperationRecord published;
+            using (var file = File.OpenRead(Pending)) published = OperationJournal.Read(file, artifact);
+            TransactionFiles.Publish(Pending, path, published.Operation, Role, null, false, resume: true,
+                validatePair: file => { if (OperationJournal.Read(file, artifact) != published) throw new InvalidDataException("Journal changed during recovery."); });
+        }
         Current = TransactionFiles.Present(path) ? Read(path) : null;
         if (!TransactionFiles.Present(Pending)) return;
         if (Current == null)
         {
             var first = Read(Pending);
             if (first.Phase != OperationPhase.Planned) throw new InvalidDataException("Missing prior journal.");
-            File.Move(Pending, path); Current = first;
+            TransactionFiles.Publish(Pending, path, first.Operation, Role, null, false); Current = Read(path);
         }
         else
         {
@@ -50,16 +57,19 @@ internal sealed class JournalStorage(string root, Artifact artifact, Action<Tran
         if (Current == null ? TransactionFiles.Present(path) : !TransactionFiles.Present(path) || Read(path) != Current)
             throw new InvalidDataException("Journal changed unexpectedly.");
         var bytes = OperationJournal.Encode(next);
+        string identity;
         using (var file = new FileStream(Pending, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
         {
-            TransactionFiles.MarkNew(file, next.Operation, Role);
+            identity = TransactionFiles.MarkNew(file, next.Operation, Role);
             file.Write(bytes.AsSpan(0, bytes.Length / 2));
             fault?.Invoke(TransactionBoundary.DuringJournalWrite, next.Phase);
             file.Write(bytes.AsSpan(bytes.Length / 2)); file.Flush(true);
         }
         fault?.Invoke(TransactionBoundary.BeforeJournalPublish, next.Phase);
-        File.Move(Pending, path, overwrite: Current != null);
-        Current = next;
+        TransactionFiles.Publish(Pending, path, next.Operation, Role, identity, Current != null,
+            afterLink: () => fault?.Invoke(TransactionBoundary.AfterJournalLink, next.Phase));
+        Current = Read(path);
+        if (Current != next) throw new InvalidDataException("Published journal differs.");
         fault?.Invoke(TransactionBoundary.AfterJournalPublish, next.Phase);
     }
 }

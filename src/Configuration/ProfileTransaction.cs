@@ -25,6 +25,22 @@ internal sealed class ProfileTransaction : IDisposable
         if(handle.IsInvalid || !GetFileInformationByHandle(handle,out var info) || (info.Attributes & 0x410)!=0x10) throw new IOException("Unsafe profile directory.");
     }
     private static void Fail() => throw new IOException($"Profile transaction unavailable or conflicted (Win32 {Marshal.GetLastWin32Error()}).");
+    internal static bool MayAddFile(string directory)
+    {
+        using var handle=CreateFileW(directory,2,7,0,3,0x02200000,0);
+        if(!handle.IsInvalid)return true;
+        if(Marshal.GetLastWin32Error()==5)return false;
+        throw new IOException("Cannot evaluate current token directory access.");
+    }
+    internal static SafeFileHandle HoldExisting(string path,bool directory,string? expected)
+    {
+        var handle=CreateFileW(path,directory?0x80u:0x80000000u,directory?3u:1u,0,3,directory?0x02200000u:0x00200080u,0);
+        if(handle.IsInvalid || !GetFileInformationByHandle(handle,out var info) ||
+            (directory?(info.Attributes & 0x410)!=0x10:(info.Attributes & 0x450)!=0 || info.Links!=1) ||
+            (expected!=null && expected!=$"{info.Volume:X8}{info.IndexHigh:X8}{info.IndexLow:X8}{info.CreatedHigh:X8}{info.CreatedLow:X8}"))
+        {handle.Dispose();throw new IOException("Cannot hold expected deployment object.");}
+        return handle;
+    }
     private FileStream? Open(string path, bool write, bool create=false)
     {
         var file=CreateFileTransactedW(path,write?0xC0000000u:0x80000000u,write?0u:1u,0,create?1u:3u,0x00200080,0,transaction,0,0);
@@ -44,6 +60,16 @@ internal sealed class ProfileTransaction : IDisposable
         if(!GetFileInformationByHandle(stream.SafeFileHandle,out var info))Fail();
         return $"{info.Volume:X8}{info.IndexHigh:X8}{info.IndexLow:X8}{info.CreatedHigh:X8}{info.CreatedLow:X8}";
     }
+    internal string DirectoryIdentity(string path)
+    {
+        using var handle=CreateFileTransactedW(path,0x80,3,0,3,0x02200000,0,transaction,0,0);
+        if(handle.IsInvalid || !GetFileInformationByHandle(handle,out var info) || (info.Attributes & 0x410)!=0x10)throw new IOException("Deployment directory identity unavailable.");
+        return $"{info.Volume:X8}{info.IndexHigh:X8}{info.IndexLow:X8}{info.CreatedHigh:X8}{info.CreatedLow:X8}";
+    }
+    internal FileStream NewFile(string path)=>Open(path,true,true)!;
+    internal FileStream ExistingFile(string path)=>Open(path,false)??throw new IOException("Missing owned file.");
+    internal void DeleteFile(string path){if(!DeleteFileTransactedW(path,transaction))Fail();}
+    internal void DeleteEmptyDirectory(string path){if(!RemoveDirectoryTransactedW(path,transaction))Fail();}
     internal void Change(string path, byte[]? expected, byte[]? next)
     {
         using(var stream=Open(path,true,expected==null)!)

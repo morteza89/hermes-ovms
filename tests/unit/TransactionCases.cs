@@ -56,6 +56,66 @@ internal static partial class Tests
             try { test(fixture).GetAwaiter().GetResult(); }
             finally { Require(File.ReadAllBytes(userData).SequenceEqual(original)); }
         });
+        Case("journal publication into a recently retired name keeps full handle identity", fixture =>
+        {
+            foreach(var legacy in new[]{true,false})
+            {
+                var path=Path.Combine(fixture.Directory.FullName,legacy?"legacy.json":"published.json");
+                File.WriteAllText(path,"retired"); var retired=File.GetCreationTimeUtc(path).ToFileTimeUtc().ToString("X16"); File.Delete(path);
+                Thread.Sleep(30);
+                var pending=path+".next"; var operation=Guid.NewGuid(); var role="journal-fixture";
+                var record=new OperationRecord(1,operation,Sample.Id,Sample.Version,Sample.Sha256.ToLowerInvariant(),Sample.SizeBytes,
+                    OperationJournal.Destination(Sample.Id,Sample.Sha256.ToLowerInvariant()),OperationPhase.Planned,null);
+                string before;
+                using(var file=new FileStream(pending,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+                {
+                    before=TransactionFiles.MarkNew(file,operation,role); file.Write(OperationJournal.Encode(record)); file.Flush(true);
+                }
+                if(legacy) File.Move(pending,path); else TransactionFiles.Publish(pending,path,operation,role,before,false);
+                using var observed=File.OpenRead(path); var after=TransactionFiles.Identity(observed.SafeFileHandle);
+                Console.WriteLine($"journal {(legacy?"rename":"link")}: retired={retired} before={before} after={after} bytes={observed.Length}");
+                Require(before[..24]==after[..24] && OperationJournal.Read(observed,Sample)==record);
+                if(legacy) Require(before==after || after[24..]==retired); else { Require(before==after); TransactionFiles.RequireOwner(observed,operation,role,before); }
+            }
+            return Task.CompletedTask;
+        });
+        foreach (var (point, phase) in new[]{("AfterJournalLink","Planned"),("AfterJournalLink","Downloading"),("AfterJournalLink","Committed"),("AfterPayloadLink","Verified")})
+        Case($"owned publication pair resumes after process exit: {point} {phase}", async fixture =>
+        {
+            var root=fixture.Directory.FullName;
+            Require(Child(root,point,phase)==73);
+            var operation=State(root)["Operation"]!.GetValue<Guid>();
+            var result=await Manager(fixture).ReconcileAsync(Sample);
+            Require(result.Operation==operation && await Manager(fixture).ReconcileAsync(Sample)==result &&
+                !File.Exists(Journal(root)+".next") && fixture.Directory.GetFiles("*.part").Length==0);
+        });
+        foreach (var change in new[]{"creation time","file index","operation","zero verified partial","truncated verified partial"})
+        Case("preserve conflicting receipt or content: "+change, async fixture =>
+        {
+            var root=fixture.Directory.FullName;
+            Require(Child(root,"AfterJournalPublish","Verified")==73);
+            var path=fixture.Directory.GetFiles("*.part").Single().FullName;
+            if(change is "zero verified partial" or "truncated verified partial") File.WriteAllBytes(path,change=="zero verified partial"?[]:[97]);
+            else
+            {
+                var journal=Journal(root);
+                if(change=="creation time") File.SetCreationTimeUtc(journal,File.GetCreationTimeUtc(journal).AddSeconds(-1));
+                if(change=="file index")
+                {
+                    var stamp=File.GetCreationTimeUtc(journal); var bytes=File.ReadAllBytes(journal); var ads=File.ReadAllBytes(journal+":hermes-transaction");
+                    File.Move(journal,journal+".retained"); File.WriteAllBytes(journal,bytes); File.WriteAllBytes(journal+":hermes-transaction",ads);
+                    File.SetCreationTimeUtc(journal,stamp);
+                }
+                if(change=="operation")
+                {
+                    var receiptPath=journal+":hermes-transaction"; var receipt=File.ReadAllText(receiptPath);
+                    File.WriteAllText(receiptPath,receipt.Replace(State(root)["Operation"]!.GetValue<Guid>().ToString("N"),Guid.NewGuid().ToString("N")));
+                }
+            }
+            var before=File.ReadAllBytes(path);
+            await Fails<InvalidDataException>(()=>Manager(fixture).ReconcileAsync(Sample));
+            Require(before.SequenceEqual(File.ReadAllBytes(path)) && !File.Exists(fixture.Final));
+        });
         Case("repeat commit revalidates without another download or snapshot", async fixture =>
         {
             var first = await Manager(fixture).ReconcileAsync(Sample);

@@ -143,5 +143,6 @@ internal static partial class Tests
             Reject(() => fixture.Accept(auth, Initial with { Sequence = 2, Targets = [graph] }));
         });
         LeaseCases(Case);
+        ProvisioningCases(primary);
     }
 }

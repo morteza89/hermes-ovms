@@ -10,20 +10,25 @@ public sealed record SourcePolicy(string Kind, string Source, string Publisher, 
     string License, bool MayFetch, bool MayRedistribute);
 public sealed record ReleaseTarget(string Id, string Version, long Generation, long Size, string Digest, SourcePolicy Policy);
 public sealed record ReleaseDocument(int Schema, string Product, string Channel, long Sequence, DateTimeOffset Issued,
-    DateTimeOffset Expires, ReleaseTarget[] Targets);
+    DateTimeOffset Expires, ReleaseTarget[] Targets)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProvisioningProfile? Provisioning { get; init; }
+}
 
 public sealed class ApprovedTarget
 {
     internal ApprovedTarget(ReleaseAuthority authority, ReleaseTarget claim, ReleaseDocument document, string digest)
     {
         Authority = authority; Claim = claim; Sequence = document.Sequence; LockDigest = digest;
-        Issued = document.Issued; Expires = document.Expires;
+        Issued = document.Issued; Expires = document.Expires; Provisioning = document.Provisioning;
         Artifact = new(claim.Id, claim.Version, new Uri(claim.Policy.Source), claim.Size, claim.Digest);
     }
     internal ReleaseAuthority Authority { get; }
     internal ReleaseTarget Claim { get; }
     internal string LockDigest { get; }
     internal long Sequence { get; }
+    internal ProvisioningProfile? Provisioning { get; }
     internal DateTimeOffset Issued { get; }
     internal DateTimeOffset Expires { get; }
     public Artifact Artifact { get; }
@@ -69,7 +74,7 @@ public sealed class ReleaseAuthority
         ReleaseDocument document;
         try { document = JsonSerializer.Deserialize<ReleaseDocument>(bytes, Json) ?? throw Invalid(); }
         catch (JsonException) { throw Invalid(); }
-        if (document.Schema != 1 || document.Product != product || document.Channel != channel || document.Sequence < 1 ||
+        if (!(document.Schema == 1 && document.Provisioning == null || document.Schema == 2 && channel == "development" && document.Provisioning != null) || document.Product != product || document.Channel != channel || document.Sequence < 1 ||
             document.Sequence < key.First || document.Sequence > key.Last || document.Targets.Length is 0 or > 128) throw Invalid();
         Fresh(document.Issued, document.Expires);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -83,7 +88,7 @@ public sealed class ReleaseAuthority
             {
                 if (rule.Revision.Length != 40 || !rule.Revision.All(Uri.IsHexDigit) || target.Version != rule.Revision || rule.Repository.Length == 0 || rule.License.Length == 0 ||
                     rule.Member.Length > 80 || !rule.Member.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.') ||
-                    Path.GetExtension(rule.Member) is not (".xml" or ".bin" or ".json") || !members.Add((rule.Repository, rule.Revision, rule.Member.ToUpperInvariant()))) throw Invalid();
+                    !(Path.GetExtension(rule.Member) is ".xml" or ".bin" or ".json" || document.Schema == 2 && rule.Member is "chat_template.jinja" or "README.md" or ".gitattributes" or "vocab.txt" or "merges.txt") || !members.Add((rule.Repository, rule.Revision, rule.Member.ToUpperInvariant()))) throw Invalid();
             }
             else
             {
@@ -97,6 +102,7 @@ public sealed class ReleaseAuthority
         }
         foreach (var target in document.Targets.Where(target => target.Policy.Kind == "model"))
             if (catalog.Any(entry => entry.Value.Kind == "model" && entry.Value.Repository == target.Policy.Repository && !ids.Contains(entry.Key))) throw Invalid();
+        document.Provisioning?.Validate(document.Targets);
         var digest = Convert.ToHexString(SHA256.HashData(bytes));
         using var guard = new ReleaseGuard(Root);
         var store = new ReleaseFloor(guard.Directory.Root, StoreName);

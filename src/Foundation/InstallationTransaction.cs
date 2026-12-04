@@ -90,12 +90,19 @@ public sealed class InstallationTransaction(string ownedDirectory, ArtifactDownl
         {
             var hasTemp = TransactionFiles.Present(temporary);
             var hasFinal = TransactionFiles.Present(final);
+            if (hasTemp && hasFinal && TransactionFiles.HasPublicationPair(temporary))
+            {
+                TransactionFiles.Publish(temporary, final, record.Operation, role, record.FileIdentity, false, resume: true,
+                    validatePair: file => VerifyOwned(file).GetAwaiter().GetResult());
+                hasTemp = false;
+            }
             if (hasTemp == hasFinal) throw Conflict();
             if (hasTemp)
             {
                 using (var file = OpenOwned(temporary)) await VerifyOwned(file);
                 token.ThrowIfCancellationRequested();
-                File.Move(temporary, final);
+                TransactionFiles.Publish(temporary, final, record.Operation, role, record.FileIdentity, false,
+                    afterLink: () => fault?.Invoke(TransactionBoundary.AfterPayloadLink, record.Phase));
                 fault?.Invoke(TransactionBoundary.AfterRename, record.Phase);
             }
         }

@@ -17,6 +17,87 @@ if(args is ["--interrupt",var target])
     Apply(manager,IntegrationAction.Register);return;
 }
 var root=Directory.CreateTempSubdirectory("ovms-config-").FullName;
+{
+    var parent=Directory.CreateTempSubdirectory("ovms-deployment-").FullName;
+    try
+    {
+        string identity;using(var tx=new ProfileTransaction(parent))identity=tx.DirectoryIdentity(parent);
+        var directory=Path.Combine(parent,"ovms-deployment-v1");
+        void Write(DeploymentWriter writer)=>writer.Write("model/weights.bin",new MemoryStream([1,2,3]),3,null,default);
+        try{DeploymentTree.Create(parent,identity,writer=>{Write(writer);throw new EndOfStreamException();});throw new Exception();}catch(EndOfStreamException){}
+        Check(!Directory.Exists(directory),"4B interrupted population rolls back files and directories");
+        try{DeploymentTree.Create(parent,identity,writer=>writer.Directory("../outside"));throw new Exception();}catch(InvalidDataException){}
+        Check(!Directory.Exists(directory),"4B unsafe relative path refused before commit");
+        foreach(var scenario in new[]{"traversal","collision","device","link"})
+        {
+            using var bytes=new MemoryStream();using(var archive=new System.IO.Compression.ZipArchive(bytes,System.IO.Compression.ZipArchiveMode.Create,true))
+            {archive.CreateEntry("ovms/data");var entry=archive.CreateEntry(scenario switch {"traversal"=>"ovms/../other","collision"=>"ovms/DATA","device"=>"ovms/nul.txt",_=>"ovms/link"});if(scenario=="link")entry.ExternalAttributes=unchecked((int)0xA0000000);}
+            bytes.Position=0;try{DeploymentTree.Create(parent,identity,writer=>ModelDeployment.Extract(bytes,writer,default));throw new Exception();}catch(InvalidDataException){}
+            Check(!Directory.Exists(directory),"4B archive refuses "+scenario);
+        }
+        var receipt=DeploymentTree.Create(parent,identity,Write); DeploymentTree.Check(parent,receipt);Check(File.Exists(Path.Combine(directory,"model/weights.bin")),"4B atomic installation and verified reuse");
+        Denied(()=>DeploymentTree.Create(parent,identity,Write),"4B existing tree never overwritten");
+        var model=Path.Combine(directory,"model");Directory.Move(model,model+"-original");Directory.CreateDirectory(model);
+        Denied(()=>DeploymentTree.Check(parent,receipt,true),"4B replacement directory preserved");Directory.Delete(model);Directory.Move(model+"-original",model);
+        var foreign=Path.Combine(model,"user.txt");File.WriteAllText(foreign,"keep");Denied(()=>DeploymentTree.Check(parent,receipt,true),"4B foreign member prevents whole removal");
+        Denied(()=>DeploymentTree.Check(parent,receipt),"4B foreign member prevents reuse");
+        Check(File.Exists(foreign)&&File.Exists(Path.Combine(model,"weights.bin")),"4B failed removal is atomic");File.Delete(foreign);
+        DeploymentTree.Check(parent,receipt,true);Check(!Directory.Exists(directory),"4B verified tree removed");
+        var ticket=DeploymentTree.Enroll(parent,identity);var first=DeploymentTree.Reconcile(parent,ticket,"profile:B",Write);
+        var second=DeploymentTree.Reconcile(parent,ticket,"profile:B",_=>throw new Exception("Unexpected restaging"));Check(first==second,"4B restart reads atomic installation receipt");
+        Denied(()=>DeploymentTree.Reconcile(parent,ticket,"profile:A",Write),"4B profile change requires explicit removal");
+        IDisposable Inspect()=>DeploymentTree.HoldForInspection(parent,ticket,"profile:B",first);
+        Denied(()=>{using var probe=DeploymentTree.HoldForInspection(parent,ticket,"profile:B",first,requireServingLayout:true);},"4B.4 valid receipt without serving roles refused");
+        var heldFile=Path.Combine(model,"weights.bin");
+        using(Inspect())
+        {
+            Denied(()=>File.WriteAllBytes(heldFile,[9]),"4B.1 held member denies writes");
+            Denied(()=>File.Move(heldFile,heldFile+".old"),"4B.1 held member denies rename");
+            Denied(()=>Directory.Move(parent,parent+".old"),"4B.1 held parent denies rename");
+            Denied(()=>DeploymentTree.Withdraw(parent,ticket,first),"4B.1 concurrent withdrawal denied");
+            File.WriteAllText(foreign,"inert");Denied(()=>{using var probe=Inspect();},"4B.1 new member possible during hold; fresh inspection denies");File.Delete(foreign);
+        }
+        File.WriteAllBytes(heldFile,[3,2,1]);Denied(()=>{using var probe=Inspect();},"4B.1 edited bytes denied before inspection");File.WriteAllBytes(heldFile,[1,2,3]);
+        File.Move(heldFile,heldFile+".old");File.Copy(heldFile+".old",heldFile);Denied(()=>{using var probe=Inspect();},"4B.1 identical bytes on foreign identity denied");File.Delete(heldFile);File.Move(heldFile+".old",heldFile);
+        Denied(()=>{using var probe=DeploymentTree.HoldForInspection(parent,ticket,"profile:A",first);},"4B.1 different plan denied");
+        Denied(()=>{using var probe=DeploymentTree.HoldForInspection(parent,ticket with {FileIdentity="foreign"},"profile:B",first);},"4B.1 foreign enrollment denied");
+        Denied(()=>{using var probe=DeploymentTree.HoldForInspection(parent,ticket,"profile:B",first with {RootIdentity="stale"});},"4B.1 stale receipt denied");
+        using(Inspect())Check(true,"4B.1 restored generation can be inspected again");
+        var digest=new string('A',64);var state=new HermesOvms.Installer.GenerationState(1,new(1,digest,HermesOvms.Installer.ModelView.Publisher),first.ManifestSha256);
+        bool Allowed(string descriptor)=>ProtectedLocation.ReadOnlyForOrdinaryUsers(new System.Security.AccessControl.RawSecurityDescriptor(descriptor));
+        Check(Allowed("O:BAD:(A;;FA;;;BA)(A;;FRFX;;;BU)"),"4B.2 protected descriptor policy (synthetic)");
+        Check(!Allowed("O:BAD:(A;;0x40;;;BU)"),"4B.2 ancestor delete-child permission denied (synthetic)");
+        Check(ProtectedLocation.ReadOnlyForOrdinaryUsers(new System.Security.AccessControl.RawSecurityDescriptor("O:BAD:(A;;0x2;;;BU)"),true) && !Allowed("O:BAD:(A;;0x2;;;BU)") && !ProtectedLocation.ReadOnlyForOrdinaryUsers(new System.Security.AccessControl.RawSecurityDescriptor("O:BAD:(A;;0x40;;;BU)"),true),"4B.2 sibling creation distinguished from replacing protected child (synthetic)");
+        Check(!Allowed("O:BAD:(A;;WD;;;BU)") && !Allowed("O:BUD:(A;;FR;;;BU)"),"4B.2 writable file or untrusted owner denied (synthetic)");
+        bool Boundary(string descriptor)=>ProtectedLocation.ReadOnlyForOrdinaryUsers(new System.Security.AccessControl.RawSecurityDescriptor(descriptor),ownedBoundary:true);
+        Check(Boundary("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FRFX;;;BU)"),"4B.4 Users RX on sealed machine boundary");
+        Check(!Boundary("O:BAD:(A;OICI;FRFX;;;BU)"),"4B.4 owned boundary open to ancestor inheritance refused");
+        Check(!Allowed("O:BAD:(A;ID;0x2;;;BU)"),"4B.4 inherited add-file right on DLL directory refused");
+        Check(!ProtectedLocation.ReadOnlyForOrdinaryUsers(new System.Security.AccessControl.RawSecurityDescriptor("O:BAD:(A;;SD;;;AU)"),true),"4B.4 deletable intermediate parent refused");
+        try{ProtectedLocation.RequireProtected(model,true);throw new Exception("Writable fixture accepted");}catch(UnauthorizedAccessException){Check(true,"4B.2 real user-owned NTFS directory refused");}
+        Check(ProtectedLocation.Inspect(parent,ticket,first,state,state with {Epoch=2})==LaunchBlocker.StaleGeneration,"4B.2 stale activation epoch refused");
+        Check(ProtectedLocation.Inspect(parent,ticket,first,state,state with {LedgerSha256=""})==LaunchBlocker.StaleGeneration,"4B.2 missing observed ledger refused");
+        Check(ProtectedLocation.Inspect(parent,ticket,first,state,state)==LaunchBlocker.UnprotectedLocation,"4B.2 unprotected ancestry blocks launch");
+        DeploymentTree.Withdraw(parent,ticket,second);Check(!Directory.Exists(directory),"4B enrollment and deployment removed together");
+        Check(ProfileTransaction.MayAddFile(parent),"4B.2 Windows grants current fixture token FILE_ADD_FILE without mutation");
+        var sibling=Path.Combine(parent,"unrelated.yaml");File.WriteAllText(sibling,"untouched");
+        var nextTicket=DeploymentTree.Enroll(parent,identity);var planKey=digest+":Publisher";
+        var next=DeploymentTree.Reconcile(parent,nextTicket,planKey,writer=>{
+            writer.Write("runtime/module.dll",new MemoryStream([1]),1,null,default);
+            writer.Write("llm.json",new MemoryStream([2]),1,null,default);
+            foreach(var name in new[]{"ovms/ovms.exe","whisper.json","llm/graph.pbtxt","whisper/graph.pbtxt","selection.json"})writer.Write(name,new MemoryStream([0]),1,null,default);
+        });
+        void Inventory(){using var held=DeploymentTree.HoldForInspection(parent,nextTicket,planKey,next,requireServingLayout:true);}
+        var junction=Path.Combine(root,"inspection-link");
+        using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"cmd.exe"),$"/d /c mklink /J \"{junction}\" \"{parent}\""){UseShellExecute=false,RedirectStandardOutput=true})!){setup.WaitForExit();if(setup.ExitCode!=0)throw new IOException("Junction fixture setup failed.");}
+        try{Denied(()=>{using var held=DeploymentTree.HoldForInspection(junction,nextTicket,planKey,next,requireServingLayout:true);},"4B.4 inspection refuses junction to correct enrolled parent");}finally{Directory.Delete(junction);}
+        Inventory();File.WriteAllBytes(Path.Combine(directory,"llm.json"),[3]);Denied(Inventory,"4B.2 edited serving profile denied");File.WriteAllBytes(Path.Combine(directory,"llm.json"),[2]);
+        var extra=Path.Combine(directory,"runtime","unexpected.dll");File.WriteAllBytes(extra,[4]);Denied(Inventory,"4B.2 unexpected inert DLL denied");File.Delete(extra);
+        var module=Path.Combine(directory,"runtime","module.dll");File.WriteAllBytes(module,[5]);Denied(Inventory,"4B.2 edited inert module denied");File.WriteAllBytes(module,[1]);
+        File.Move(module,module+".held");try{Denied(Inventory,"4B.4 missing ledger DLL refused");}finally{File.Move(module+".held",module);}
+        Inventory();DeploymentTree.Withdraw(parent,nextTicket,next);Check(File.ReadAllText(sibling)=="untouched" && !Directory.Exists(directory),"4B.2 rollback preserves unrelated sibling");
+    } finally {Directory.Delete(parent,true);}
+}
 try
 {
     var config=Path.Combine(root,"config.yaml");var journal=Path.Combine(root,".hermes-ovms-ownership-v1.json");var manager=new ConfigurationManager(new("fixture",root),profile,assets);

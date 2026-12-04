@@ -18,10 +18,12 @@ internal static class TransactionFiles
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out Information information);
 
-    internal static string Identity(SafeFileHandle file, bool directory = false)
+    internal static string Identity(SafeFileHandle file, bool directory = false) => Identity(file, directory, 1);
+
+    private static string Identity(SafeFileHandle file, bool directory, uint links)
     {
         if (!GetFileInformationByHandle(file, out var info) || ((FileAttributes)info.Attributes & FileAttributes.ReparsePoint) != 0 ||
-            (!directory && (info.Links != 1 || ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.Device)) != 0)))
+            (!directory && (info.Links != links || ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.Device)) != 0)))
             throw new InvalidDataException("Unsafe transaction file identity.");
         return $"{info.Volume:X8}{info.IndexHigh:X8}{info.IndexLow:X8}{info.CreatedHigh:X8}{info.CreatedLow:X8}";
     }
@@ -49,9 +51,9 @@ internal static class TransactionFiles
     internal static void RequireOwner(FileStream file, Guid operation, string role, string? expectedIdentity = null)
         => RequireOwner(file.SafeFileHandle, file.Name, operation, role, expectedIdentity);
 
-    private static void RequireOwner(SafeFileHandle file, string path, Guid operation, string role, string? expectedIdentity)
+    private static void RequireOwner(SafeFileHandle file, string path, Guid operation, string role, string? expectedIdentity, uint links = 1)
     {
-        var identity = Identity(file);
+        var identity = Identity(file, false, links);
         if (expectedIdentity != null && identity != expectedIdentity) throw new InvalidDataException("Transaction file was replaced.");
         var expected = Receipt(operation, role, identity);
         try
@@ -71,6 +73,53 @@ internal static class TransactionFiles
     private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security, FileMode disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll")]
     private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, ref byte disposition, uint size);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct LinkHeader { public byte Replace; public IntPtr Root; public uint NameBytes; public char First; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatus { public IntPtr Status; public nuint Information; }
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern int NtSetInformationFile(SafeFileHandle file, out IoStatus status, IntPtr data, uint length, int informationClass);
+
+    internal static bool HasPublicationPair(string staging)
+    {
+        using var file = File.OpenRead(staging);
+        if (!GetFileInformationByHandle(file.SafeFileHandle, out var info)) throw new IOException("Cannot inspect staged file.");
+        return info.Links == 2;
+    }
+
+    internal static void Publish(string staging, string destination, Guid operation, string role, string? expectedIdentity,
+        bool replace, bool resume = false, Action? afterLink = null, Action<FileStream>? validatePair = null)
+    {
+        const uint deleteAndAttributes = 0x10180, openReparsePoint = 0x00200000;
+        const int fileLinkInformation = 11;
+        using var source = CreateFileW(staging, deleteAndAttributes, FileShare.Read, IntPtr.Zero, FileMode.Open, openReparsePoint, IntPtr.Zero);
+        if (source.IsInvalid) throw new IOException("Cannot lock staged publication.");
+        RequireOwner(source, staging, operation, role, expectedIdentity, resume ? 2u : 1u);
+        var identity = Identity(source, false, resume ? 2u : 1u);
+        if (!resume)
+        {
+            var name = Encoding.Unicode.GetBytes(@"\??\" + destination);
+            var offset = Marshal.OffsetOf<LinkHeader>(nameof(LinkHeader.First)).ToInt32();
+            var length = checked(offset + name.Length);
+            var buffer = Marshal.AllocHGlobal(Math.Max(length, Marshal.SizeOf<LinkHeader>()));
+            try
+            {
+                Marshal.StructureToPtr(new LinkHeader { Replace = replace ? (byte)1 : (byte)0, NameBytes = (uint)name.Length }, buffer, false);
+                Marshal.Copy(name, 0, buffer + offset, name.Length);
+                var status = NtSetInformationFile(source, out _, buffer, (uint)length, fileLinkInformation);
+                if (status != 0) throw new IOException($"NTFS link publication failed ({status:X8}).");
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+            afterLink?.Invoke();
+        }
+        using var published = CreateFileW(destination, 0x80000080, FileShare.Read | FileShare.Delete, IntPtr.Zero, FileMode.Open, openReparsePoint, IntPtr.Zero);
+        if (published.IsInvalid || Identity(published, false, 2) != identity) throw new InvalidDataException("Unexpected publication pair.");
+        using var contents = new FileStream(published, FileAccess.Read);
+        validatePair?.Invoke(contents);
+        byte delete = 1;
+        if (!SetFileInformationByHandle(source, 4, ref delete, 1)) throw new IOException("Cannot retire staged publication name.");
+    }
 
     internal static FileStream OpenOwnedRead(string path, Guid operation, string role, string expectedIdentity)
     {
@@ -92,5 +141,16 @@ internal static class TransactionFiles
         RequireOwner(handle, path, operation, role, expectedIdentity);
         byte delete = 1;
         if (!SetFileInformationByHandle(handle, 4, ref delete, 1)) throw new IOException("Owned temporary cleanup failed.");
+    }
+
+    internal static void DeleteVerified(string path, Guid operation, string role, string identity, Artifact artifact)
+    {
+        using var handle=CreateFileW(path,0x80010000,FileShare.Read,IntPtr.Zero,FileMode.Open,0x00200000,IntPtr.Zero);
+        if(handle.IsInvalid) throw new IOException("Cannot lock cache entry for removal.");
+        RequireOwner(handle,path,operation,role,identity);
+        using var stream=new FileStream(handle,FileAccess.Read);
+        if(stream.Length!=artifact.SizeBytes || !new ArtifactVerifier().VerifyAsync(artifact,stream,default).GetAwaiter().GetResult()) throw new InvalidDataException("Modified cache entry preserved.");
+        byte delete=1;
+        if(!SetFileInformationByHandle(handle,4,ref delete,1)) throw new IOException("Cannot remove verified cache entry.");
     }
 }

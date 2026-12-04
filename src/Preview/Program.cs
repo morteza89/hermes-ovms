@@ -1,0 +1,89 @@
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.Json;
+using HermesOvms.Configuration;
+using HermesOvms.Installer;
+
+var command=args.FirstOrDefault();
+if (args is not ["plan" or "verify-inputs" or "self-test"] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
+{ Console.WriteLine("From repository root: plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
+try
+{
+    using var token=WindowsIdentity.GetCurrent();
+    if(new WindowsPrincipal(token).IsInRole(WindowsBuiltInRole.Administrator))throw new InvalidOperationException("Use an unelevated console.");
+    var inputs=new Inputs();
+    if(command=="self-test"){Workflow.CheckSession(inputs);return 0;}
+    if(command=="verify-inputs"){inputs.VerifyLocal();return 0;}
+    if(command!="plan"){await Workflow.Execute(command!,inputs);return 0;}
+    var detected=HermesInstallation.Detect(inputs.Integration,Path.GetFullPath("experiments/2C.1/obj/home-01"));
+    Console.WriteLine($"Stock Hermes {inputs.Integration.CliVersion}: {detected.Cli}");
+    var inventory=new Snapshot(new WindowsInventory().Read());
+    foreach(var adapter in inventory.Read().Adapters)Console.WriteLine($"Adapter {adapter.HardwareId} driver {adapter.DriverVersion}");
+    var gpu=new Prerequisites(inventory,GpuPolicy.Load(new MemoryStream(inputs.Gpu))).Inspect();
+    var resources=ProvisioningResources.Measure(Inputs.Root);
+    Console.WriteLine($"GPU policy: {gpu}; OVMS {inputs.Profile.RuntimeVersion}; publisher view only\nLLM {inputs.Profile.Llm.Repository}@{inputs.Profile.Llm.Revision}\nSTT {inputs.Profile.Whisper.Repository}@{inputs.Profile.Whisper.Revision}");
+    Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
+    if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Unsupported GPU/driver for this preview.");
+    inputs.CheckSources();
+    var memoryReady=resources.AvailableBytes>=inputs.Profile.MinimumAvailableBytes && resources.CommitBytes>=inputs.Profile.MinimumCommitBytes;
+    Console.WriteLine(resources.DiskBytes>=inputs.Disk && memoryReady ? "INSTALL READY (preflight; installer rechecks)" : "INSTALL BLOCKED: signed provisioning floors or required disk not met.");
+    Console.WriteLine(memoryReady ? "INFERENCE READINESS: memory sufficient now; endpoint, deployment and runtime readiness not tested." : "INFERENCE BLOCKED: insufficient memory headroom; service not started.");
+    Console.WriteLine("Plan only. No OVMS service started; stock chat HTTP is not authenticated."); return 0;
+}
+catch(Exception error){Console.Error.WriteLine($"Preview failed: {error.GetType().Name} {error.Message}\n{error.StackTrace}");return 1;}
+
+internal sealed record Snapshot(Machine Machine):IMachineInventory { public Machine Read()=>Machine; }
+
+internal sealed class Inputs
+{
+    internal const string Bootstrap="1915A85F2529671E098065D4F14FE408CEC528AD113B3704076B55C29D6874C2", Signer="745F9DF0175004FECF8219CBA28C1702DE113A69D266D6EE63304883FF3025BC";
+    internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HermesOvms-DeveloperPreview-2026.5.0-v1");
+    internal readonly byte[] Payload,Signature,Gpu,IntegrationBytes;
+    internal readonly ReleaseDocument Document;
+    internal readonly ProvisioningProfile Profile;
+    internal readonly IntegrationProfile Integration;
+    internal long Size=>Document.Targets.Sum(member=>member.Size);
+    internal long Disk=>Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)));
+    internal static string Member(ReleaseTarget member)=>member.Policy.Kind=="ovms" ? "experiments/2B/obj/v2026.5.0/ovms_windows.zip" : Path.Combine(member.Id.StartsWith("llm-",StringComparison.Ordinal)?"experiments/3A.1/obj":"experiments/2B/obj/v2026.5.0/models",member.Policy.Revision,member.Policy.Member);
+    internal string Graph(bool llm)=>llm ? $"experiments/3A.1/obj/{Profile.Llm.Revision}/graph.pbtxt" : $"experiments/2B/obj/v2026.5.0/models/{Profile.Whisper.Revision}/graph.pbtxt";
+    internal ReleaseAuthority Authority(string root)=>new(root,"hermes-ovms","development",Bootstrap,[new(Signer,1,1)],Document.Targets.ToDictionary(member=>member.Id,member=>member.Policy),TimeProvider.System);
+    internal void VerifyLocal()
+    {
+        CheckSources();var temp=Directory.CreateTempSubdirectory("ovms-preview-verify-");
+        try
+        {
+            var targets=Authority(temp.FullName).Accept(Payload,Signature);
+            foreach(var target in targets)
+            {
+                var member=Document.Targets.Single(entry=>entry.Id==target.Artifact.Id);
+                using var stream=File.OpenRead(Member(member));
+                if(stream.Length!=target.Artifact.SizeBytes || !Convert.ToHexString(SHA256.HashData(stream)).Equals(target.Artifact.Sha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Snapshot verification failed: "+member.Id);
+            }
+            Console.WriteLine($"PASS signed release and {targets.Count} payload digests ({Size:N0} bytes); no deployment or launch.");
+        }
+        finally {temp.Delete(true);}
+    }
+    internal void CheckSources()
+    {
+        foreach(var member in Document.Targets)if(new FileInfo(Member(member)).Length!=member.Size)throw new IOException("Local snapshot size mismatch: "+member.Id);
+        Read(Graph(true),Profile.Llm.GraphSha256);Read(Graph(false),Profile.Whisper.GraphSha256);
+        foreach(var plugin in Integration.PluginFiles)Read(Path.Combine("plugins/intel-ovms-stt",plugin.Key),plugin.Value);
+        Console.WriteLine($"{Document.Targets.Length} local snapshot sizes present; graph and plugin hashes checked. Full artifact verification occurs during install.");
+    }
+    internal Inputs()
+    {
+        Payload=Read("experiments/4B/release.json",Bootstrap);
+        Document=JsonSerializer.Deserialize<ReleaseDocument>(Payload)!; Profile=Document.Provisioning!;
+        Signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read("experiments/4B/release.cms.b64")));
+        Gpu=Read("experiments/4B/gpu-development.json",Profile.GpuPolicySha256);
+        IntegrationBytes=Read("config/integration-v1.json",Profile.IntegrationProfileSha256);
+        Integration=JsonSerializer.Deserialize<IntegrationProfile>(IntegrationBytes)!;
+    }
+    internal static byte[] Read(string path,string? digest=null)
+    {
+        using var file=File.OpenRead(path); if(file.Length is <=0 or >65536)throw new IOException("Invalid input size: "+path);
+        var bytes=new byte[(int)file.Length];file.ReadExactly(bytes);
+        if(digest!=null && !Convert.ToHexString(SHA256.HashData(bytes)).Equals(digest,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Input pin mismatch: "+path);
+        return bytes;
+    }
+}

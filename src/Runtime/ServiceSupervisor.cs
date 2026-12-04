@@ -34,6 +34,15 @@ public sealed class ServiceSupervisor : IOvmsLifecycle, IAsyncDisposable
     }
 
     public ServiceState State { get { lock (gate) return state; } }
+    public (int Pid, DateTime StartedUtc, string Image) ObserveReadyChild(EndpointGeneration expected)
+    {
+        lock (gate)
+        {
+            if(Current!=expected || child is not {HasExited:false} process || process.MainModule?.FileName is not {} image ||
+                !image.Equals(config.Executable,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Ready child changed.");
+            return (process.Id,process.StartTime.ToUniversalTime(),image);
+        }
+    }
     public EndpointGeneration? Current { get { lock (gate) return state == ServiceState.Ready && child is { HasExited: false } ? endpoint : null; } }
 
     public bool ApprovesPeer(EndpointGeneration candidate, Socket socket)

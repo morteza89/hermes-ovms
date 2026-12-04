@@ -45,6 +45,24 @@ public sealed class WorkerPipe(ServiceSupervisor service, Process worker)
         _ = worker.SafeHandle;
         using var self = Process.GetCurrentProcess();
         if (worker.SessionId != self.SessionId || worker.HasExited) throw new InvalidOperationException("Invalid enrollment.");
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var exit = worker.WaitForExitAsync(lifetime.Token);
+        var serving = ServeConnectionsAsync(lifetime.Token);
+        try
+        {
+            await Task.WhenAny(exit, serving);
+            lifetime.Cancel();
+            try { await serving; } catch (OperationCanceledException) when (!stop.IsCancellationRequested && worker.HasExited) { }
+        }
+        finally
+        {
+            lifetime.Cancel();
+            try { await exit; } catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        }
+    }
+
+    private async Task ServeConnectionsAsync(CancellationToken stop)
+    {
         var window = Stopwatch.StartNew();
         int admitted = 0;
         while (!stop.IsCancellationRequested && !worker.HasExited)

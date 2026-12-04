@@ -13,9 +13,14 @@ internal static class Fixture
     internal const string Secret = "PRIVATE-TRANSCRIPT-AND-CREDENTIAL";
     internal static async Task<int> Child(string[] args)
     {
+        if (args is ["--idle-worker"]) { Console.ReadLine(); return 0; }
         if (args.Length != 10 || args[0] != "--config_path" || args[2] != "--rest_bind_address" || args[3] != "127.0.0.1" ||
             args[4] != "--rest_port" || args[6] != "--grpc_bind_address" || args[7] != "127.0.0.1" || args[8] != "--port") return 81;
         var path = args[1];
+        if (File.Exists(path + ".launch") && (Environment.CurrentDirectory != Path.GetDirectoryName(Environment.ProcessPath) ||
+            Environment.GetEnvironmentVariable("PATH") != Environment.SystemDirectory ||
+            Environment.GetEnvironmentVariable("SystemRoot") != Path.GetDirectoryName(Environment.SystemDirectory) ||
+            Environment.GetEnvironmentVariable("HERMES_FIXTURE_PARENT_ONLY") != null)) return 83;
         string alias = Path.GetFileNameWithoutExtension(path);
         Console.WriteLine(Secret); Console.Error.WriteLine(Secret);
         await File.AppendAllTextAsync(path + ".pids", Environment.ProcessId + "\n");
@@ -107,6 +112,8 @@ internal static class Cases
         Check(manager.Current?.ModelAlias == config.ModelAlias && await manager.IsRunningAsync(none));
         using var child = Process.GetProcessById(Pids(config).Single());
         Check(child.MainModule!.FileName == Environment.ProcessPath);
+        var observed=manager.ObserveReadyChild(manager.Current!);
+        Check(observed.Pid==child.Id && observed.StartedUtc==child.StartTime.ToUniversalTime() && observed.Image==Environment.ProcessPath);
         await manager.StopAsync(none);
         Check(child.HasExited && manager.State == ServiceState.Stopped && manager.Current == null && File.Exists(config.GraphConfig + ".eof"));
     }
@@ -115,6 +122,19 @@ internal static class Cases
         var config = Definition() with { StartupTimeout = TimeSpan.FromMilliseconds(800) };
         File.WriteAllText(config.GraphConfig + ".unready", ""); await using var manager = Manager(config);
         await Reject(manager.StartAsync(none)); Check(Reason(config, RuntimeReason.Deadline) && !await manager.IsRunningAsync(none));
+    }
+    private static async Task ExplicitLaunchEnvironment()
+    {
+        var config = Definition(); File.WriteAllText(config.GraphConfig + ".launch", "");
+        var previous = Environment.GetEnvironmentVariable("HERMES_FIXTURE_PARENT_ONLY");
+        try
+        {
+            Environment.SetEnvironmentVariable("HERMES_FIXTURE_PARENT_ONLY", "must not reach child");
+            await using var manager = Manager(config); await manager.StartAsync(none);
+            using var child = Process.GetProcessById(Pids(config).Single()); Check(child.MainModule!.FileName == config.Executable);
+            await manager.StopAsync(none);
+        }
+        finally { Environment.SetEnvironmentVariable("HERMES_FIXTURE_PARENT_ONLY", previous); }
     }
     private static async Task EarlyExits()
     {
@@ -173,6 +193,32 @@ internal static class Cases
             await Reject(manager.StartAsync(none)); Check(!await manager.IsRunningAsync(none));
         }
     }
+    private static async Task IdleWorkerRevocation()
+    {
+        await using var manager = Manager(Definition());
+        using var worker = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--idle-worker") { UseShellExecute=false, RedirectStandardInput=true })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            var serving = new WorkerPipe(manager,worker).ServeAsync(deadline.Token);
+            Check(!serving.IsCompleted); worker.StandardInput.Close(); await serving.WaitAsync(deadline.Token);
+            Check(worker.HasExited && !deadline.IsCancellationRequested);
+        }
+        finally { if(!worker.HasExited)worker.Kill(); await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+    private static async Task SequentialProvisioning()
+    {
+        var runner=new SequentialRuntime();var chat=Definition(ServiceKind.Llm);var voice=Definition();
+        HermesOvms.Installer.ProvisioningResources Enough()=>new(0,12L<<30,12L<<30);
+        await Reject(runner.RunAsync(chat,new ExactApproval(chat),log,()=>new(0,1,1),(_,_)=>Task.CompletedTask,none));
+        Check(!File.Exists(chat.GraphConfig+".pids"));
+        await runner.RunAsync(chat,new ExactApproval(chat),log,Enough,async (manager,token)=>{
+            Check(manager.Current?.Service==ServiceKind.Llm);
+            await Reject(runner.RunAsync(voice,new ExactApproval(voice),log,Enough,(_,_)=>Task.CompletedTask,token));
+            Check(!File.Exists(voice.GraphConfig+".pids"));
+        },none);
+        await runner.RunAsync(voice,new ExactApproval(voice),log,Enough,(manager,_)=>{Check(manager.Current?.Service==ServiceKind.Whisper);return Task.CompletedTask;},none);
+    }
     private static async Task SubstitutedListener()
     {
         var config = Definition() with { StartupTimeout = TimeSpan.FromSeconds(2) };
@@ -190,7 +236,7 @@ internal static class Cases
         Directory.CreateDirectory(root); int passed = 0;
         try
         {
-            foreach (var test in new Func<Task>[] { ReadyAndStop, Deadline, EarlyExits, Cancel, Collision, Independent, SubstitutedListener, Policy })
+            foreach (var test in new Func<Task>[] { ExplicitLaunchEnvironment, IdleWorkerRevocation, ReadyAndStop, Deadline, EarlyExits, Cancel, Collision, Independent, SubstitutedListener, Policy, SequentialProvisioning })
             {
                 await test(); Console.WriteLine("PASS " + test.Method.Name); passed++;
             }

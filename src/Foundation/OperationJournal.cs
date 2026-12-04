@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace HermesOvms.Installer;
 
 public enum OperationPhase { Planned, Downloading, Verified, Staged, Committed, Failed, Cancelled, RecoveryRequired }
-public enum TransactionBoundary { DuringJournalWrite, BeforeJournalPublish, AfterJournalPublish, AfterFileCreation, AfterRename }
+public enum TransactionBoundary { DuringJournalWrite, BeforeJournalPublish, AfterJournalPublish, AfterFileCreation, AfterRename, AfterJournalLink, AfterPayloadLink }
 public interface IAuthenticatedReleaseMetadata
 {
     Task<DependencyManifest> LoadAuthenticatedAsync(CancellationToken cancellation);

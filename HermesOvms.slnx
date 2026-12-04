@@ -6,6 +6,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Configuration/Configuration.csproj" />
+    <Project Path="src/Preview/Preview.csproj" />
   </Folder>
   <Folder Name="/tests/" />
   <Folder Name="/tests/runtime/" />
