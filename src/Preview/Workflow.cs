@@ -74,6 +74,10 @@ internal static class Workflow
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StreamContent(File.OpenRead(path))});
         }
     }
+    internal static void RequireStockLaunchPolicy(int profileVersion)
+    {
+        if(profileVersion!=1)throw new IOException("Stock OVMS does not report the compiled graph's GPU UUID to this launcher. No generation-bound device evidence; capability launch refused.");
+    }
     internal static async Task Execute(string command,Inputs inputs)
     {
         bool installing=command is "install" or "repair";
@@ -147,7 +151,7 @@ internal static class Workflow
             Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
         }
         if(state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("Incomplete installation; run repair.");
-        if(inputs.Profile.Version!=1)throw new IOException("Capability launch requires an enrolled model execution binding; discovery alone does not authorize inference.");
+        RequireStockLaunchPolicy(inputs.Profile.Version);
         if(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches legacy policy.");
         var dir=Path.Combine(Root,"ovms-deployment-v1");
         var llm=command=="run-llm";int port=new Uri(inputs.Integration.BaseUrl).Port+(llm?0:2);

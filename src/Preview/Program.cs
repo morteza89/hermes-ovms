@@ -5,13 +5,14 @@ using HermesOvms.Configuration;
 using HermesOvms.Installer;
 
 var command=args.FirstOrDefault();
-if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
+if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
 { Console.WriteLine("From repository root: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
 try
 {
     using var token=WindowsIdentity.GetCurrent();
     if(new WindowsPrincipal(token).IsInRole(WindowsBuiltInRole.Administrator))throw new InvalidOperationException("Use an unelevated console.");
     var inputs=new Inputs();
+    if(command=="review-successor"){inputs.ReviewSuccessor(args[1],args[2]);return 0;}
     if(command=="draft-policy")
     {
         var temp=Directory.CreateTempSubdirectory("ovms-policy-draft-");
@@ -75,6 +76,30 @@ internal sealed class Inputs
     internal string Member(ReleaseTarget member)=>Path.Combine(Import??throw new InvalidOperationException("No local import selected."),member.Id);
     internal string Graph(bool llm)=>llm ? "config/graphs/llm.pbtxt" : "config/graphs/whisper.pbtxt";
     internal ReleaseAuthority Authority(string root)=>new(root,"hermes-ovms","development",Bootstrap,[new(Signer,1,1)],Document.Targets.ToDictionary(member=>member.Id,member=>member.Policy),TimeProvider.System);
+    internal void ReviewSuccessor(string cmsBase64Path,string publicPin)
+    {
+        const string digest="F9D4E21781AD0BA3444991C0D78105E458551152DF74285DF336C0B6A4E4FD14";
+        if(publicPin.Length!=64 || !publicPin.All(Uri.IsHexDigit) || publicPin.Equals(Signer,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Expected independently authorized successor SPKI SHA-256, not the historical signer.");
+        var candidate=Read("config/release-v2.unsigned.json",digest);
+        var next=JsonSerializer.Deserialize<ReleaseDocument>(candidate)!;
+        Read("config/capability-v2.json",next.Provisioning!.GpuPolicySha256);
+        var signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read(cmsBase64Path)));
+        var temp=Directory.CreateTempSubdirectory("ovms-successor-review-");
+        try
+        {
+            foreach(var migrate in new[]{false,true})
+            {
+                var root=temp.CreateSubdirectory(migrate?"existing":"fresh").FullName;
+                var prior=Authority(root);
+                if(migrate)prior.Accept(Payload,Signature);
+                var authority=new ReleaseAuthority(root,"hermes-ovms","development",digest,[new(publicPin,2,2)],Document.Targets.ToDictionary(member=>member.Id,member=>member.Policy),TimeProvider.System);
+                authority.Accept(candidate,signature);
+                try{prior.Accept(Payload,Signature);throw new InvalidOperationException("Accepted sequence 1 after sequence 2.");}catch(InvalidDataException){}
+            }
+            Console.WriteLine("PASS successor CMS against supplied public pin; fresh and migrated review floors reject v1 replay. Review only: installer unchanged.");
+        }
+        finally{temp.Delete(true);}
+    }
     internal async Task VerifyInputs()
     {
         CheckSources();var temp=Directory.CreateTempSubdirectory("ovms-preview-verify-");

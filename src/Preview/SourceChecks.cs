@@ -11,10 +11,10 @@ internal static class SourceChecks
     internal static async Task Run(Inputs inputs)
     {
         inputs.CheckSources();
-        var first=new RuntimeDiscovery.Gpu("GPU.0",new string('1',32));var second=new RuntimeDiscovery.Gpu("GPU.1",new string('2',32));
+        var first=new RuntimeDiscovery.Gpu("GPU.0",new string('1',32),true);var second=new RuntimeDiscovery.Gpu("GPU.1",new string('2',32),true);
         var reassigned=second with {Name="GPU.0"};
         if(RuntimeDiscovery.Select([second,first],second.Uuid)!=second || RuntimeDiscovery.Select([first with {Name="GPU.1"},reassigned],second.Uuid)!=reassigned)throw new IOException("Selected enumeration index rather than stable device.");
-        foreach(var (devices,key) in new (RuntimeDiscovery.Gpu[],string?)[]{([first,second],null),([first,first],first.Uuid),([first],second.Uuid),([first with {Uuid=null}],null)})
+        foreach(var (devices,key) in new (RuntimeDiscovery.Gpu[],string?)[]{([first,second],null),([first,first],first.Uuid),([first],second.Uuid),([first with {Uuid=null}],null),([first,second with {CapabilitiesReported=false}],null),([first,second with {Uuid=first.Uuid,CapabilitiesReported=false}],first.Uuid),([second with {CapabilitiesReported=false}],second.Uuid)})
         {
             try{RuntimeDiscovery.Select(devices,key);throw new InvalidOperationException("Accepted ambiguous device.");}catch(IOException){}
         }
@@ -28,6 +28,10 @@ internal static class SourceChecks
             if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(restored))!=(llm?inputs.Profile.Llm:inputs.Profile.Whisper).GraphSha256)throw new IOException("Unapproved model graph field changed.");
         }
         Console.WriteLine("PASS stable GPU selection, ambiguity and stale selection refusal, both exact model graph proposals.");
+        Workflow.RequireStockLaunchPolicy(1);
+        try{Workflow.RequireStockLaunchPolicy(2);throw new InvalidOperationException("Stock launch accepted without child device evidence.");}
+        catch(IOException error) when(error.Message.Contains("compiled graph's GPU UUID",StringComparison.Ordinal)){}
+        Console.WriteLine("PASS stock launcher refuses capability launch without execution-context evidence.");
         var temp=Directory.CreateTempSubdirectory("ovms-source-test-");
         try
         {

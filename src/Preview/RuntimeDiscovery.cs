@@ -22,7 +22,7 @@ internal static class RuntimeDiscovery
     [DllImport("kernel32",ExactSpelling=true)] private static extern bool SetDefaultDllDirectories(uint flags);
     [DllImport("kernel32",CharSet=CharSet.Unicode,ExactSpelling=true)] private static extern IntPtr AddDllDirectory(string path);
     [DllImport("kernel32",CharSet=CharSet.Unicode,ExactSpelling=true)] private static extern IntPtr LoadLibraryExW(string path,IntPtr file,uint flags);
-    internal sealed record Gpu(string Name,string? Uuid);
+    internal sealed record Gpu(string Name,string? Uuid,bool CapabilitiesReported);
     internal static byte[] GraphProposal(Inputs inputs,bool llm,Gpu gpu)
     {
         if(!Regex.IsMatch(gpu.Name,@"\AGPU(?:\.[0-9]+)*\z"))throw new InvalidDataException("Invalid OpenVINO GPU device name.");
@@ -43,6 +43,7 @@ internal static class RuntimeDiscovery
         var key=Key(requested??devices.Single().Uuid)??throw new IOException("No usable stable GPU UUID.");
         var matches=devices.Where(device=>Key(device.Uuid)==key).ToArray();
         if(matches.Length!=1)throw new IOException("GPU UUID absent or ambiguous in this runtime.");
+        if(!matches[0].CapabilitiesReported)throw new IOException("Selected GPU capabilities unavailable in this runtime.");
         return matches[0];
     }
 
@@ -101,7 +102,7 @@ internal static class RuntimeDiscovery
                         }
                         var uuid=Property("DEVICE_UUID");var capabilities=Property("OPTIMIZATION_CAPABILITIES");
                         Console.WriteLine(JsonSerializer.Serialize(new{Device=device,Name=Property("FULL_DEVICE_NAME"),Uuid=uuid,Luid=Property("DEVICE_LUID"),Capabilities=capabilities,TotalMemory=Property("GPU_DEVICE_TOTAL_MEM_SIZE")}));
-                        if(Regex.IsMatch(device,@"\AGPU(?:\.[0-9]+)*\z") && !string.IsNullOrWhiteSpace(capabilities))gpus.Add(new(device,uuid));
+                        if(Regex.IsMatch(device,@"\AGPU(?:\.[0-9]+)*\z"))gpus.Add(new(device,uuid,!string.IsNullOrWhiteSpace(capabilities)));
                     }
                 }finally{ov_available_devices_free(ref list);}
                 var choice=Select(gpus,requested);
