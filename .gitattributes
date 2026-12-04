@@ -1,0 +1,4 @@
+/config/integration-v1.json text eol=crlf
+/config/graphs/*.pbtxt text eol=lf
+/plugins/intel-ovms-stt/*.py text eol=crlf
+/plugins/intel-ovms-stt/plugin.yaml text eol=crlf

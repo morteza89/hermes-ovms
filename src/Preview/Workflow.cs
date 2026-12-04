@@ -64,9 +64,9 @@ internal static class Workflow
         }
         finally{temp.Delete(true);}
     }
-    private sealed class LocalInputs(ReleaseTarget[] members):HttpMessageHandler
+    private sealed class LocalInputs(Inputs inputs):HttpMessageHandler
     {
-        private readonly Dictionary<string,string> paths=members.ToDictionary(member=>member.Policy.Source,Inputs.Member);
+        private readonly Dictionary<string,string> paths=inputs.Document.Targets.ToDictionary(member=>member.Policy.Source,inputs.Member);
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -79,6 +79,8 @@ internal static class Workflow
         bool installing=command is "install" or "repair";
         if(installing)
         {
+            var compatibility=new Prerequisites(new WindowsInventory(),GpuPolicy.Load(new MemoryStream(inputs.Gpu))).Inspect();
+            if(compatibility!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException($"{compatibility}: see plan for detected hardware IDs and driver versions. No installation started.");
             inputs.CheckSources(); var budget=ProvisioningResources.Measure(Root);
             if(budget.DiskBytes<inputs.Disk || budget.AvailableBytes<inputs.Profile.MinimumAvailableBytes || budget.CommitBytes<inputs.Profile.MinimumCommitBytes)throw new IOException("Insufficient install resources; see plan. No installer state changed.");
         }
@@ -96,8 +98,8 @@ internal static class Workflow
         var authority=inputs.Authority(Root);
         var targets=authority.Accept(inputs.Payload,inputs.Signature);
         var diagnostics=new JsonDiagnostics(Console.Out);
-        using var local=new LocalInputs(inputs.Document.Targets);
-        using var downloader=new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromMinutes(6),diagnostics,1,local);
+        using var downloader=new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromHours(2),diagnostics,3,
+            inputs.Import==null ? new PublisherSources(targets) : new LocalInputs(inputs));
         var cache=new ProvisioningCache(authority,downloader,diagnostics);
         if(state.HomeId==null && installing)
         {
@@ -111,13 +113,16 @@ internal static class Workflow
         if(command=="verify-installed")
         {
             if(state.Removing || state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("No complete preview installation to verify.");
+            var reader=new VerifiedReader(authority,diagnostics);
+            if(state.Cache.Operations.Count!=targets.Count)throw new InvalidDataException("Incomplete artifact receipts.");
+            foreach(var target in targets){using var verified=await reader.OpenAsync(target,state.Cache.Operations[target.Artifact.Id],ArtifactUse.InspectBytes);}
             using var held=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
             foreach(var action in new[]{IntegrationAction.Register,IntegrationAction.ActivateLlm,IntegrationAction.ActivateStt})
             {
                 var plan=config.Preview(action);
                 if(plan.Changes.Length!=0 || !plan.Current.TargetRegistered || !plan.Current.MainSelected || !plan.Current.SttSelected)throw new IOException("Isolated profile differs from installed plan.");
             }
-            Console.WriteLine($"VERIFIED ledger {state.Tree.ManifestSha256}; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
+            Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
         }
         if(command is "rollback" or "uninstall")
         {
