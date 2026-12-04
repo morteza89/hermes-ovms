@@ -1,0 +1,170 @@
+{
+    "repository":  "OpenVINO/Qwen3.5-4B-int4-ov",
+    "revision":  "f2377291372c62c0114ee20a094261fa3b193b0b",
+    "source":  "https://huggingface.co/api/models/OpenVINO/Qwen3.5-4B-int4-ov/revision/f2377291372c62c0114ee20a094261fa3b193b0b?blobs=true",
+    "license":  "apache-2.0",
+    "files":  [
+                  {
+                      "name":  ".gitattributes",
+                      "bytes":  1570,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "52373fe24473b1aa44333d318f578ae6bf04b49b"
+                  },
+                  {
+                      "name":  "README.md",
+                      "bytes":  5989,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "9723c0b1b3c2721244b7485f81640e0c541df1fa"
+                  },
+                  {
+                      "name":  "chat_template.jinja",
+                      "bytes":  7756,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "a585dec894e63da457d9440ec6aa7caa16d20860"
+                  },
+                  {
+                      "name":  "config.json",
+                      "bytes":  2820,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "9a4bf5729ecea65bbf57a6de749b0c4255526a1b"
+                  },
+                  {
+                      "name":  "generation_config.json",
+                      "bytes":  115,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "affcdf188ba614483df3d704e436a8e2da880075"
+                  },
+                  {
+                      "name":  "openvino_config.json",
+                      "bytes":  1821,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "d87f135c87e42b0990de5693442877e57d60da41"
+                  },
+                  {
+                      "name":  "openvino_detokenizer.bin",
+                      "bytes":  3828184,
+                      "algorithm":  "sha256",
+                      "digest":  "48fc2c6a7a1056994982911eb9695826acef933c3d742364c56d16317a0b2a79"
+                  },
+                  {
+                      "name":  "openvino_detokenizer.xml",
+                      "bytes":  15543,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "1c92505c07c1b254b907da390d3d67e154e2d460"
+                  },
+                  {
+                      "name":  "openvino_language_model.bin",
+                      "bytes":  2492775682,
+                      "algorithm":  "sha256",
+                      "digest":  "57032d8f7c75fa02310d9bde2bcd484c5889e2f12b1dda9856f40c9f10de5476"
+                  },
+                  {
+                      "name":  "openvino_language_model.xml",
+                      "bytes":  4902654,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "4ae9c291e1d0e7bf00d2a8c48391faf1a5361d94"
+                  },
+                  {
+                      "name":  "openvino_mtp_model.bin",
+                      "bytes":  74045508,
+                      "algorithm":  "sha256",
+                      "digest":  "f6ad62fb400913c5fb813f89d743a3d60e2434bc99a20c45fe60525e95a24a50"
+                  },
+                  {
+                      "name":  "openvino_mtp_model.xml",
+                      "bytes":  210816,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "f05ea89d38e77ef281352baf3d5a7b0dd7ffe344"
+                  },
+                  {
+                      "name":  "openvino_text_embeddings_model.bin",
+                      "bytes":  636195844,
+                      "algorithm":  "sha256",
+                      "digest":  "b2151262ea17cb43e4cb745e6317eeb8208752e3d13c3d719e1fcfa1e704e505"
+                  },
+                  {
+                      "name":  "openvino_text_embeddings_model.xml",
+                      "bytes":  5946,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "dd55b996aef40de7e980255d0ec27e7989cfc738"
+                  },
+                  {
+                      "name":  "openvino_tokenizer.bin",
+                      "bytes":  9631159,
+                      "algorithm":  "sha256",
+                      "digest":  "7f883a0f82b46da4e794729c429e38193411392d21faefd549cdac956631ea97"
+                  },
+                  {
+                      "name":  "openvino_tokenizer.xml",
+                      "bytes":  34130,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "f6fc6ece4721030bb5e1b75ea4ecef79aa89d192"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_merger_model.bin",
+                      "bytes":  330565796,
+                      "algorithm":  "sha256",
+                      "digest":  "bc9e74df36345fbd48f81c5191ac020f150aa4bca1b94c49b08e7b68618807e4"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_merger_model.xml",
+                      "bytes":  1184622,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "cd994c3537b28a81a86dafeade0d1e490ea040a1"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_model.bin",
+                      "bytes":  1579064,
+                      "algorithm":  "sha256",
+                      "digest":  "634ad820124bcb385096b25c4369741c3d5d89305d2743fc049d9519f4545594"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_model.xml",
+                      "bytes":  8640,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "a2c9c61f98f964d147b980c770cbd55b20b1fb75"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_pos_model.bin",
+                      "bytes":  2363908,
+                      "algorithm":  "sha256",
+                      "digest":  "3e5b910a2b14e2fbc18a8e5726b66aeeb635222b2b3385b79a122b06e8595243"
+                  },
+                  {
+                      "name":  "openvino_vision_embeddings_pos_model.xml",
+                      "bytes":  5916,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "959d8020742dbc2b4dd4535c2d3128ec6a1e604c"
+                  },
+                  {
+                      "name":  "preprocessor_config.json",
+                      "bytes":  482,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "be0d97d66db8dcf3e2af39c4eea4fb204b79efa5"
+                  },
+                  {
+                      "name":  "processor_config.json",
+                      "bytes":  1300,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "7ad6acdf4203f22b7b990e36ccc3a1fe38563d5e"
+                  },
+                  {
+                      "name":  "tokenizer.json",
+                      "bytes":  19989343,
+                      "algorithm":  "sha256",
+                      "digest":  "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+                  },
+                  {
+                      "name":  "tokenizer_config.json",
+                      "bytes":  1140,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "541f6c47f2feadecb8b5e1381446e252f4054e8d"
+                  },
+                  {
+                      "name":  "video_preprocessor_config.json",
+                      "bytes":  385,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+                  }
+              ]
+}

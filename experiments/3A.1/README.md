@@ -1,0 +1,48 @@
+# 3A.1: measured 64K serving and stock Hermes chat
+
+**PASS, controlled LNL development configuration, 2026-12-03.** Adopt this [versioned development profile](qwen35.json) for further qualification, not as an automatic product default. Direct OVMS processed 64,046 prompt tokens plus 13 generated tokens and retrieved the hidden marker. Hermes subsequently initialized against the same graph with no context override. **262,144 is advertised, not tested.** This does not establish a general context-quality or latency guarantee.
+
+## Model and serving
+
+`OpenVINO/Qwen3.5-4B-int4-ov`, revision `f2377291372c62c0114ee20a094261fa3b193b0b`; [pinned Apache-2.0 publisher card](https://huggingface.co/OpenVINO/Qwen3.5-4B-int4-ov/blob/f2377291372c62c0114ee20a094261fa3b193b0b/README.md). Staged and verified the complete 27-file export: 9 LFS SHA-256 and 18 Git blob IDs, all sizes checked against the [revision inventory](publisher-inventory.json). Preserved the original 8B snapshot. Publisher minimums: OpenVINO 2026.4 and GenAI 2026.4.0.0. Tested official OVMS 2026.5.0.c60cac3f5 with OpenVINO 2026.5.0-23836-f36b4c17f38 and GenAI 2026.5.0.0-3636-2de7224b803 on Windows. This is a VLM export used for text only. No draft/MTP, media or tools requested.
+
+Used the pinned Jinja template, `qwen3coder` for its `<function=...>` format and `qwen3` for reasoning delimiters; `enable_thinking=false` for direct requests. Graph: GPU only, 2 GB KV cache, one sequence, batched tokens 256, prefix caching off. `max_num_batched_tokens` controls a scheduling iteration, not the context window. The [release reference](https://github.com/openvinotoolkit/model_server/blob/v2026.5.0/docs/llm/reference.md) explains how cache exhaustion can terminate a request. `/v1/models.max_model_len` is the served model's reported length, not a reservation or long-request test. The catalog matched the pinned `text_config.max_position_embeddings` of 262,144. No model metadata was altered.
+
+## Direct measurement
+
+[Trial](context_trial.py) rendered the pinned chat template and counted token IDs through the deployed model's `/v1/tokenize` endpoint, with no truncation parameter. Every count exactly matched chat `usage.prompt_tokens`; cached prompt tokens were zero. A new random marker appeared only in the prompt body, roughly two-thirds through the filler; the question did not repeat it. Every answer contained the correct marker. That is evidence against silent truncation for these inputs, not proof of attention to every token in arbitrary conversations. Each request allowed 64 output tokens; the longest actually used 13. Times are direct client measurements, not OVMS kernel timings. TTFT is first visible text; throughput includes prefill.
+
+| Actual input | Actual output | TTFT (s) | Total (s) | Output tokens/s | Result |
+|---:|---:|---:|---:|---:|---|
+| 46 | 15 | not measured (unary) | 2.291 | 6.55 | PASS |
+| 557 | 12 | 0.967 | 1.375 | 8.73 | PASS SSE + terminator |
+| 8,238 | 13 | 7.358 | 7.847 | 1.66 | PASS |
+| 42,046 | 13 | 63.225 | 63.684 | 0.204 | PASS above original context |
+| 60,047 | 14 | 115.160 | 115.785 | 0.121 | PASS `SILVER-5DB321B3` |
+| 64,046 | 13 | 116.693 | 117.287 | 0.111 | PASS `SILVER-EED14E1C` |
+
+Direct launch to readiness 19.697 s; OVMS PID 8260, log `EXECUTION_DEVICES: GPU.0`, Arc 140V engine LUID `0x181e0` up to 100%. Initial Windows visible RAM 33,013,324 KiB, available 13,697 MiB, commit 24,038,998,016 / 35,953,127,424 bytes (11.10 GiB headroom); Arc shared usage 1,633,116,160 bytes. Minimum headroom during direct trial: 3.03 GiB commit / 5.59 GiB available RAM. Peak child RSS/private bytes 8,929,972,224 / 8,946,155,520; peak child GPU shared bytes 7,080,292,352 (overlap; do not sum). The 2.5 GiB abort reserve did not fire. No pagefile or OS changes. Results do not qualify concurrent Whisper use or the full advertised window.
+
+## Hermes and failure handling
+
+Official v0.22.0, existing isolated home, additive `providers.ovms-dev`, `api_mode: chat_completions`, URL `http://127.0.0.1:18082/v1`, SDK placeholder, selected `custom:ovms-dev` / `qwen3.5-4b-int4-ov`; no `model.context_length` override or backup chain. Reused the prior diagnostic command to invoke stock chat, not another provider/plugin implementation. Both fresh processes observed 262,144 at the real agent initialization check. Session `20261203_161318_647d8e` streamed `ORBIT56797F`; a restarted Hermes resumed it and answered `ORBIT56797F` without the label in the second question. Final run used 1,157/11 and 1,187/11 input/output tokens; init-event to first emitted text 8.219/5.611 s, process end-to-end 17.612/16.905 s. These are Hermes timings, not engine TTFT. A prior equivalent run measured OVMS PID 26436 at 100% on the same GPU engine.
+
+Stock default retries exceeded the initial 100 s outage-test deadline; the log showed a local API connection error and auto-recovery. Final isolated test used `agent.api_max_retries: 1`, `agent.auto_recovery_cycles: 0`, `HERMES_STREAM_RETRIES=0`. With OVMS gone: CLI exit 1, `Connection error.`, zero input/output tokens, 24.758 s elapsed. The offline resolver reported 131,072 during that failed initialization path; offline estimates are not proof of a server. Each successful audit recorded four allowed loopback connects, two blocked subprocess attempts and one blocked other IPv4 loopback connect. No external inference observed during the guarded turns. A denied loopback operation also produced a Proactor cleanup warning in the outage diagnostic. No production-grade HTTP listener authentication is implied; the stock client still lacks the Whisper same-socket identity check. No real tool call was made; `--toolsets none` is not a security guarantee in this version.
+
+## Decision matrix
+
+| Option or gate | Status and decision |
+|---|---|
+| A. Stock Qwen3-8B INT4 | Direct GPU **PASS**, advertised 40,960, short generation proven, not a measured 40,960-token request. Hermes **FAIL** at the 64,000 gate. See [3A](../3A/bounded-results.md). |
+| B. Extend that 8B export via YaRN | **BLOCKED / unverified.** Its config has no RoPE scaling, and no YaRN/rope-scaling switch was found in 2026.5.0 CLI help or the tagged LLM reference. No validated release-specific re-export or long-input proof. Other engines' support does not qualify this IR. Do not edit the number. |
+| C. Qwen3.5-4B INT4 on LNL | **PASS** for direct measured 64K, short Hermes streaming chat, multi-turn restart and explicit outage in this configuration. Full 262K, long Hermes conversations, tools, delegation and compression behavior under load remain **not qualified**. |
+| D. Reduced-context Hermes | **BLOCKED for OVMS.** Installed `agent_init._enforce_minimum_context` uses `model_metadata.MINIMUM_CONTEXT_LENGTH=64_000` after constructing the compressor. Its explicit smaller-window exception is LM Studio-specific; Ollama can supply its actual served window, not a general waiver. No supported reduced-context mode for a named custom OVMS provider found. |
+| Other Hermes paths | The conversation-loop low-context tool check is specific to an Ollama runtime window with tools enabled, not a second universal custom-provider check. Delegates constructed as agents encounter agent initialization; no separate delegated floor found in searched tools. Auxiliary compression selection and summary feasibility apply the 64K minimum; compressor threshold calculations also reference it. No delegation/tool execution tested. |
+| PTL / NVL | **Not tested** for either model. No production platform rules changed. |
+| Regressions | **PASS**: 73 Foundation, 9 runtime groups, 18 STT plugin tests, all 15 real authenticated IPC cases including 15 correct Whisper transcripts. No changes to production, plugin or test paths outside the experiments. |
+
+Nous Research need not provide a reduced-context mode for this measured Qwen3.5 path. To support 40,960-token deployments with stock custom providers, a supported upstream mode would be needed, covering initialization, delegated agents and compression budgets rather than just removing an exception. Recommend next reviewing opt-in tool schema/stream parsing and explicit permissions separately; no tool-calling work started. Evaluate PTL/NVL and interactive latency targets separately before product selection.
+
+## Reproduce
+
+From repo root in the verified development environment, set process-local `$env:OVMS_TRIAL_PROFILE='qwen35'`; `python -B experiments/3A/stage.py` checks the pinned snapshot. Use the already verified OVMS executable's offline `--configure --model_path MODEL --task text_generation --target_device GPU --cache_size 2 --max_num_seqs 1 --max_num_batched_tokens 256 --enable_prefix_caching false --tool_parser qwen3coder --reasoning_parser qwen3` on that local revision directory. The generated graph must match the profile digest. Never replace the 8B graph. `python -B experiments/3A.1/context_trial.py` starts the supervised binary with `--config_path CONFIG --rest_bind_address 127.0.0.1 --rest_port 18082 --grpc_bind_address 127.0.0.1 --port 19002 --log_level DEBUG`; config and telemetry are experiment-local under `obj`. Only after the final retrieval passes, use `python -B experiments/3A/hermes_trial.py <official-hermes.exe>` with the same profile selector. Restore the environment variable afterward. Child services are reaped, temporary commands removed, and the isolated config restored by the harness. Snapshots and local synthetic session history are retained; neither model is installed into the default Hermes profile.

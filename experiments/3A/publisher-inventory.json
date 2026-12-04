@@ -1,0 +1,116 @@
+{
+    "repository":  "OpenVINO/Qwen3-8B-int4-ov",
+    "revision":  "5c47abf4b8e12ebe8e99745bb0c1ec17e0c0abcc",
+    "source":  "https://huggingface.co/api/models/OpenVINO/Qwen3-8B-int4-ov/revision/5c47abf4b8e12ebe8e99745bb0c1ec17e0c0abcc?blobs=true",
+    "license":  "apache-2.0",
+    "files":  [
+                  {
+                      "name":  ".gitattributes",
+                      "bytes":  1570,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "52373fe24473b1aa44333d318f578ae6bf04b49b"
+                  },
+                  {
+                      "name":  "README.md",
+                      "bytes":  5368,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "f8cfce3ce251d4ecdce3003b9582c75966d340c9"
+                  },
+                  {
+                      "name":  "added_tokens.json",
+                      "bytes":  707,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "b54f9135e44c1e81047e8d05cb027af8bc039eed"
+                  },
+                  {
+                      "name":  "chat_template.jinja",
+                      "bytes":  4168,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "01be9b307daa2d425f7c168c9fb145a286e0afb4"
+                  },
+                  {
+                      "name":  "config.json",
+                      "bytes":  1537,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "4e2a09ac9e0234a2541c41ed1eb618078b24547c"
+                  },
+                  {
+                      "name":  "generation_config.json",
+                      "bytes":  214,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "be89f8af8cb53cdfeaa15cc2c340fe0ce5b01378"
+                  },
+                  {
+                      "name":  "merges.txt",
+                      "bytes":  1671853,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+                  },
+                  {
+                      "name":  "openvino_config.json",
+                      "bytes":  527,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "cc25b26a5fca3b0e524cc2f524ebf7350d1ebe92"
+                  },
+                  {
+                      "name":  "openvino_detokenizer.bin",
+                      "bytes":  2189717,
+                      "algorithm":  "sha256",
+                      "digest":  "d73093f72c80ebcaffb76a192727170ecd3c6a06c4df52df0e76b3f70ad9d7f7"
+                  },
+                  {
+                      "name":  "openvino_detokenizer.xml",
+                      "bytes":  11650,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "fa0c668777f897eae2dc972b7a919c19714d64bc"
+                  },
+                  {
+                      "name":  "openvino_model.bin",
+                      "bytes":  4855348053,
+                      "algorithm":  "sha256",
+                      "digest":  "f2e6960fde61d24a83c477c46f9ee7158748762089f2018fc2bb6a6d6c7f2a7e"
+                  },
+                  {
+                      "name":  "openvino_model.xml",
+                      "bytes":  3807005,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "93dfffc565b9bb5fa59eafccf2d26864c877fc13"
+                  },
+                  {
+                      "name":  "openvino_tokenizer.bin",
+                      "bytes":  5588835,
+                      "algorithm":  "sha256",
+                      "digest":  "63c613e041e2d7f84f7376d6b628b72c8af29259b4d1b27540035f0d9ef034b3"
+                  },
+                  {
+                      "name":  "openvino_tokenizer.xml",
+                      "bytes":  28644,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "569aedd48e4fe546e7469b6ad6afbd8c121d3ebc"
+                  },
+                  {
+                      "name":  "special_tokens_map.json",
+                      "bytes":  613,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "ac23c0aaa2434523c494330aeb79c58395378103"
+                  },
+                  {
+                      "name":  "tokenizer.json",
+                      "bytes":  11422654,
+                      "algorithm":  "sha256",
+                      "digest":  "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+                  },
+                  {
+                      "name":  "tokenizer_config.json",
+                      "bytes":  5404,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "ddaf69808214a44fdd26d3785b66c1367c78277a"
+                  },
+                  {
+                      "name":  "vocab.json",
+                      "bytes":  2776833,
+                      "algorithm":  "git-blob-sha1",
+                      "digest":  "4783fe10ac3adce15ac8f358ef5462739852c569"
+                  }
+              ]
+}

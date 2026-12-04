@@ -1,0 +1,3 @@
+name: ovms-chat-check
+version: 0.1.0
+description: Isolated qualification command for stock Hermes chat; not a model provider.

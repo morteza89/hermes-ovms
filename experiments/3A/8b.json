@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "repository": "OpenVINO/Qwen3-8B-int4-ov",
+  "revision": "5c47abf4b8e12ebe8e99745bb0c1ec17e0c0abcc",
+  "alias": "qwen3-8b-int4-ov", "device": "GPU", "tool_parser": "hermes3", "reasoning_parser": "qwen3",
+  "graph_sha256": "8304418089E2577B51B558FBC4ADCFD003D3C7540ED93D0B2436D2D1EABDE70D",
+  "rest": 18081, "grpc": 19001, "cache_gb": 1, "max_num_seqs": 1,
+  "min_start_commit_gib": 10, "min_start_available_gib": 10, "abort_commit_gib": 2.5, "abort_available_gib": 2.5
+}
