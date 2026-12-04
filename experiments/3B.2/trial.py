@@ -1,5 +1,7 @@
 """Development controller; invoke from repo root with the installed Hermes CLI path."""
 import json
+import base64
+import sqlite3
 import os
 from pathlib import Path
 import queue
@@ -19,10 +21,10 @@ import direct
 
 def chat(cli, env, server, outage):
     args = [cli,'ovms-fixture-check'] + (['--outage'] if outage else [])
-    with subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env,cwd=HERE/'obj',encoding='utf-8',errors='replace') as child:
+    with subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env,cwd=HERE/'obj') as child:
         lines = queue.Queue()
         def read():
-            for line in child.stdout: lines.put(line.rstrip())
+            for line in child.stdout: lines.put(line)
             lines.put(None)
         threading.Thread(target=read,daemon=True).start()
         deadline = time.monotonic()+120
@@ -33,14 +35,16 @@ def chat(cli, env, server, outage):
             while True:
                 line = lines.get(timeout=max(.01,deadline-time.monotonic()))
                 if line is None: break
+                raw_line=line
+                line=line.decode('utf-8',errors='replace').rstrip('\r\n')
                 if line == 'FIXTURE_STOP_SERVER':
                     assert outage and server.poll() is None
                     server.terminate(); server.wait(timeout=8)
-                    child.stdin.write('stopped\n'); child.stdin.flush()
+                    child.stdin.write(b'stopped\n'); child.stdin.flush()
                 elif line.startswith('FIXTURE_EVIDENCE '): evidence=json.loads(line.split(' ',1)[1])
                 elif line.startswith('{'):
                     row=json.loads(line)
-                    if row.get('type')=='result': result=row
+                    if row.get('type')=='result': result=row; result_line=raw_line
                 else: diagnostics.append(line)
             code=child.wait(timeout=3)
         finally:
@@ -60,15 +64,31 @@ def chat(cli, env, server, outage):
         assert calls[0]['function']['name']=='get_fixture_value' and json.loads(calls[0]['function']['arguments'])=={'key':'amber','index':7} and marker in results[0]['content']
         print('CORRELATED',json.dumps([calls[0],results[0]]),flush=True)
         assert result
+        trace=direct.HERE/'obj'/f'{time.time_ns()}-trace.json'
+        trace.write_text(json.dumps({'wire':evidence['wire'],'result_line':base64.b64encode(result_line).decode(),'counts':evidence['counts'],'exit':code}),encoding='utf-8')
+        if not outage:
+            final=evidence['wire'][-1]; payload=b''.join(base64.b64decode(chunk) for chunk in final['data'])
+            if final['params'].get('stream'):
+                events=[line[5:].strip() for line in payload.splitlines() if line.startswith(b'data:')]; choices=[choice for event in events if event!=b'[DONE]' for choice in json.loads(event)['choices']]; text=''.join(choice['delta'].get('content') or '' for choice in choices); assert events[-1]==b'[DONE]'
+            else:
+                choices=json.loads(payload)['choices']; text=choices[0]['message']['content']
+            with sqlite3.connect((Path(env['HERMES_HOME'])/'state.db').as_uri()+'?mode=ro',uri=True) as db:
+                stored,=db.execute('SELECT content FROM messages WHERE session_id=(SELECT session_id FROM messages WHERE role=? AND tool_call_id=?) AND role=? ORDER BY id DESC LIMIT 1',('tool',identifier,'assistant')).fetchone()
+            print('TRACE',trace.name,'params',final['params'],'finish',[choice['finish_reason'] for choice in choices if choice.get('finish_reason')],'provider',ascii(text),'stored',ascii(stored),'result bytes',result['text'].encode().hex(),flush=True)
+            assert [msg['role'] for msg in evidence['wire'][0]['messages']]==['user']
+            assert [msg['role'] for msg in messages]==['user','assistant','tool']
+            assert any(choice.get('finish_reason')=='stop' for choice in choices)
+            assert stored==result['text'] and result['text'].encode()==marker.encode()
         print('FINAL',code,result.get('text','')[:400],flush=True)
-        if outage: assert code!=0 and marker not in result['text'] and server.poll() is not None
+        if outage: assert code!=0 and marker not in result['text'] and server.poll() is not None and 2<=len(evidence['wire'])<=3 and 'Connection error' in result['text'] and not any(request['data'] for request in evidence['wire'][1:])
         else: assert code==0 and result['text'].strip()==marker and len(evidence['wire'])==2
 
 
-def trial(cli):
-    direct.HERE=HERE
+def trial(cli, workflow=None):
+    direct.HERE=HERE.parent/('4A.3' if workflow else '4A.1')
     assert direct.MODEL.is_dir()
     (HERE/'obj').mkdir(exist_ok=True)
+    (direct.HERE/'obj').mkdir(parents=True,exist_ok=True)
     home=(HERE.parent/'2C.1/obj/home-01').resolve(); config=home/'config.yaml'; original=config.read_bytes(); plugin=home/'plugins/ovms-fixture'
     env={key:value for key,value in os.environ.items() if not any(term in key.upper() for term in ('API_KEY','TOKEN','PROXY','BASE_URL','HERMES','OPENAI','OPENROUTER','ANTHROPIC'))}
     env.update(HERMES_HOME=str(home),NO_PROXY='127.0.0.1',HF_HUB_OFFLINE='1',HERMES_STREAM_RETRIES='0',PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1')
@@ -83,9 +103,18 @@ def trial(cli):
         cfg.setdefault('agent',{}).update(api_max_retries=1,auto_recovery_cycles=0)
         cfg.setdefault('tools',{}).setdefault('tool_search',{})['enabled']='off'
         config.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+        if workflow is not None:
+            workflow(cli,env)
+            return
         with direct.service() as server:
-            chat(cli,env,server,False)
-            chat(cli,env,server,True)
+            rounds=int(os.environ.get('OVMS_FIXTURE_ROUNDS','3')); assert 1<=rounds<=3
+            failures=0
+            for iteration in range(rounds):
+                try: chat(cli,env,server,False)
+                except AssertionError:
+                    failures+=1; print('FAIL ordinary',iteration+1,flush=True)
+            assert not failures, f'{failures}/{rounds} failed'
+            if rounds==3: chat(cli,env,server,True)
     finally:
         try: invoke('plugins','disable','ovms-fixture')
         finally: config.write_bytes(original); shutil.rmtree(plugin)

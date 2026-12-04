@@ -38,6 +38,8 @@ def setup(parser):
 
 
 def run(options):
+    import base64
+    import hashlib
     import json
     from pathlib import Path
     import sys
@@ -63,6 +65,10 @@ def run(options):
     sys.addaudithook(audit)
     wire = []
     def observe(frame,event,value):
+        if wire and event == 'return' and frame.f_code.co_name == '_receive_event' and frame.f_globals.get('__name__') == 'httpcore._sync.http11':
+            if type(value).__name__ == 'Data':
+                wire[-1]['data'].append(base64.b64encode(value.data).decode('ascii'))
+            elif type(value).__name__ == 'EndOfMessage': wire[-1]['end'] = True
         if event != 'return' or frame.f_code.co_name != '_build_request' or frame.f_globals.get('__name__') != 'openai._base_client' or value is None: return
         if str(value.url) != url+'/chat/completions': return
         body = json.loads(value.content)
@@ -70,7 +76,7 @@ def run(options):
         if tools != [NAME]: raise SystemExit('Unexpected wire tool scope')
         messages = [{key:msg[key] for key in ('role','content','tool_calls','tool_call_id') if key in msg} for msg in body['messages'] if msg['role'] != 'system']
         if not wire and VALUES[('amber',7)] in str(body): raise SystemExit('Marker leaked into first request')
-        wire.append({'tools':tools,'messages':messages})
+        wire.append({'tools':tools,'messages':messages,'system_sha256':hashlib.sha256(json.dumps([m for m in body['messages'] if m['role']=='system']).encode()).hexdigest(),'params':{k:v for k,v in body.items() if k not in ('tools','messages')},'data':[],'end':False})
         if options.outage and len(wire) == 2:
             print('FIXTURE_STOP_SERVER',flush=True)
             if sys.stdin.readline().strip() != 'stopped': raise SystemExit('Outage barrier failed')

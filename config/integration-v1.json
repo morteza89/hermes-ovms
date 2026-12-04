@@ -1,0 +1,23 @@
+{
+  "Version": 1,
+  "PackageFamily": "NousResearch.HermesBundled_e60prshbsznhj",
+  "PackageFullName": "NousResearch.HermesBundled_2026.6864.2132.0_x64__e60prshbsznhj",
+  "CliVersion": "0.22.0",
+  "CliSha256": "F6F9EE34D8776B6BF159F97DD122EE991C4D7484271F3CCCBAE9C7FBABCF651B",
+  "Provider": "intel-ovms-local",
+  "BaseUrl": "http://127.0.0.1:18082/v1",
+  "OvmsVersion": "2026.5.0",
+  "Device": "GPU",
+  "Platforms": {"LNL":"development-qualified", "PTL":"unqualified", "NVL":"unqualified"},
+  "MinimumAvailableGiB": 10,
+  "MinimumCommitGiB": 10,
+  "Llm": {"Repository":"OpenVINO/Qwen3.5-4B-int4-ov","Revision":"f2377291372c62c0114ee20a094261fa3b193b0b","Alias":"qwen3.5-4b-int4-ov"},
+  "Whisper": {"Repository":"OpenVINO/whisper-large-v3-turbo-fp16-ov","Revision":"0250c28d68c7c10d6b5cb39707e876c0c66ab6f8","Alias":"whisper-large-v3-turbo-fp16-ov"},
+  "PluginFiles": {
+    "__init__.py":"50C6710C59ECBBCD468B5B507CAC80CA237975D07BABE389A084B438D0D6BCE4",
+    "audio.py":"C727C01ECF895EE6604021F86780A2E4D1731CE22ACBB97C8FD883B2484B5F5F",
+    "manager.py":"65B0ADA36BE0E7989377DC7DC1AC299FDE6AEA456E93014FD125C073812E3042",
+    "provider.py":"1B8337834735D3E5FE651034E868EE2465A8A6837C8137515FD02436C034662C",
+    "plugin.yaml":"7163187701ED11F382B2CCBFB6E81F7E1D900DF2BFF92EB09EDAB49BF36B0E70"
+  }
+}

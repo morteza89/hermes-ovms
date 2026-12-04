@@ -4,11 +4,14 @@
   <Folder Name="/experiments/2C.2/host/">
     <Project Path="experiments/2C.2/host/Host.csproj" />
   </Folder>
-  <Folder Name="/src/" />
+  <Folder Name="/src/">
+    <Project Path="src/Configuration/Configuration.csproj" />
+  </Folder>
   <Folder Name="/tests/" />
   <Folder Name="/tests/runtime/" />
   <Project Path="src/Foundation/Foundation.csproj" />
   <Project Path="src/Runtime/Runtime.csproj" />
   <Project Path="tests/unit/Unit.csproj" />
+  <Project Path="tests/configuration/ConfigurationCases.csproj" />
   <Project Path="tests/runtime/RuntimeCases.csproj" />
 </Solution>
