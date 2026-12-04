@@ -18,6 +18,17 @@ internal static partial class Tests
             new(model.Repository,revision,"llm",Sample.Sha256),new(whisper.Policy.Repository,revision,"whisper",Sample.Sha256),Digest(policy),
             "0.1.0","qwen35-eos-v1",Sample.Sha256,Digest(overlay),1024,10L<<30,10L<<30,"private-ntfs-v1");
         var initial = Initial with { Schema=2, Channel="development", Targets=[Runtime,llm,whisper], Provisioning=profile };
+        Check("signed capability policy provisions without a display adapter; resources remain mandatory",()=>{
+            using var disk=new StageFixture(TimeSpan.FromSeconds(10));
+            var requirements=JsonSerializer.SerializeToUtf8Bytes(new ProvisioningAdmission.CapabilityRequirements(2,Runtime.Version,"windows-x64","GPU","explicit-stable-identity","per-model-execution"));
+            var portable=initial with {Provisioning=profile with {Version=2,GpuPolicySha256=Digest(requirements)}};
+            var bytes=Bytes(portable); var signature=signer.Sign(bytes); var root=disk.Directory.FullName;
+            var authority=new ReleaseAuthority(root,"kit","development",Digest(bytes),[new(signer.Pin,1,1)],initial.Targets.ToDictionary(target=>target.Id,target=>target.Policy),new Clock());
+            var cache=new ProvisioningCache(authority,disk.Downloader,new JsonDiagnostics(disk.Output));
+            CachedRelease Run(byte[] rules,long memory)=>cache.PrepareAsync(ProvisioningCache.InspectRootIdentity(root),bytes,signature,ModelView.Publisher,integration,rules,[],(_,_)=>{},new Fixture(machine.Machine with {Adapters=[]}),_=>new(2048,memory,12L<<30)).GetAwaiter().GetResult();
+            Reject(()=>Run(policy,12L<<30));try{Run(requirements,1);throw new InvalidOperationException("RAM floor skipped");}catch(IOException){}
+            Require(Run(requirements,12L<<30).Operations.Count==3);
+        });
         foreach(var scenario in new[]{"prepare and resume","update comparison","rollback new epoch","rollback stale lock","wrong signed member"})
         Check("4B.2 "+scenario,()=>{
             using var disk=new StageFixture(TimeSpan.FromSeconds(10));var bytes=Bytes(initial);

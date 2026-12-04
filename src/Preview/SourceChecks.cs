@@ -11,6 +11,23 @@ internal static class SourceChecks
     internal static async Task Run(Inputs inputs)
     {
         inputs.CheckSources();
+        var first=new RuntimeDiscovery.Gpu("GPU.0",new string('1',32));var second=new RuntimeDiscovery.Gpu("GPU.1",new string('2',32));
+        var reassigned=second with {Name="GPU.0"};
+        if(RuntimeDiscovery.Select([second,first],second.Uuid)!=second || RuntimeDiscovery.Select([first with {Name="GPU.1"},reassigned],second.Uuid)!=reassigned)throw new IOException("Selected enumeration index rather than stable device.");
+        foreach(var (devices,key) in new (RuntimeDiscovery.Gpu[],string?)[]{([first,second],null),([first,first],first.Uuid),([first],second.Uuid),([first with {Uuid=null}],null)})
+        {
+            try{RuntimeDiscovery.Select(devices,key);throw new InvalidOperationException("Accepted ambiguous device.");}catch(IOException){}
+        }
+        foreach(var llm in new[]{true,false})
+        {
+            var graph=System.Text.Encoding.UTF8.GetString(RuntimeDiscovery.GraphProposal(inputs,llm,second));
+            var field=llm?"device":"target_device";
+            var slot=$"\n            {field}: \"GPU.1\"";
+            if(graph.Split(slot,StringSplitOptions.None).Length!=2)throw new IOException("Unexpected device slot count.");
+            var restored=System.Text.Encoding.UTF8.GetBytes(graph.Replace(slot,$"\n            {field}: \"GPU\"",StringComparison.Ordinal));
+            if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(restored))!=(llm?inputs.Profile.Llm:inputs.Profile.Whisper).GraphSha256)throw new IOException("Unapproved model graph field changed.");
+        }
+        Console.WriteLine("PASS stable GPU selection, ambiguity and stale selection refusal, both exact model graph proposals.");
         var temp=Directory.CreateTempSubdirectory("ovms-source-test-");
         try
         {

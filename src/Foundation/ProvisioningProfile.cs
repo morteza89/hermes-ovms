@@ -10,7 +10,7 @@ public sealed record ProvisioningProfile(int Version, string KitVersion, string 
     internal void Validate(ReleaseTarget[] targets)
     {
         const long floor = 10L << 30;
-        if (Version != 1 || !System.Version.TryParse(KitVersion, out _) || !System.Version.TryParse(HermesVersion, out _) ||
+        if (Version is not (1 or 2) || !System.Version.TryParse(KitVersion, out _) || !System.Version.TryParse(HermesVersion, out _) ||
             !System.Version.TryParse(PluginVersion, out _) || OverlayVersion != "qwen35-eos-v1" || OwnershipPolicy != "private-ntfs-v1" ||
             !ReleaseAuthority.Hash(IntegrationProfileSha256) || !ReleaseAuthority.Hash(GpuPolicySha256) ||
             !ReleaseAuthority.Hash(CandidateGenerationSha256) || !ReleaseAuthority.Hash(PublisherGenerationSha256) ||

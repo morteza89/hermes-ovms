@@ -5,23 +5,44 @@ using HermesOvms.Configuration;
 using HermesOvms.Installer;
 
 var command=args.FirstOrDefault();
-if (args is not ["plan" or "verify-inputs" or "self-test"] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
-{ Console.WriteLine("From repository root: plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
+if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
+{ Console.WriteLine("From repository root: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
 try
 {
     using var token=WindowsIdentity.GetCurrent();
     if(new WindowsPrincipal(token).IsInRole(WindowsBuiltInRole.Administrator))throw new InvalidOperationException("Use an unelevated console.");
     var inputs=new Inputs();
+    if(command=="draft-policy")
+    {
+        var temp=Directory.CreateTempSubdirectory("ovms-policy-draft-");
+        try
+        {
+            inputs.Authority(temp.FullName).Accept(inputs.Payload,inputs.Signature);
+            var policy=Inputs.Read("config/capability-v2.json");
+            var candidate=inputs.Document with {Sequence=checked(inputs.Document.Sequence+1),Provisioning=inputs.Profile with {Version=2,GpuPolicySha256=Convert.ToHexString(SHA256.HashData(policy))}};
+            Console.Error.WriteLine("Unsigned review draft only. Issuance, successor SPKI/window and bootstrap approval required.");
+            using var output=Console.OpenStandardOutput();output.Write(JsonSerializer.SerializeToUtf8Bytes(candidate));
+        }finally{temp.Delete(true);}return 0;
+    }
+    if(command is "discover" or "discover-runtime")
+    {
+        var host=new WindowsInventory().Read();
+        Console.WriteLine(JsonSerializer.Serialize(host));
+        foreach(var device in WindowsInventory.ComputeDevices())Console.WriteLine($"Windows {device.Kind}: {device.Name} ({device.Vendor})");
+        Console.WriteLine("Windows discovery only. Model initialization: untested. Inference: untested. Release qualification: not established.");
+        if(command=="discover-runtime") RuntimeDiscovery.Report(inputs,args[2],args[3],args.ElementAtOrDefault(4));
+        return 0;
+    }
     if(command=="self-test"){Workflow.CheckSession(inputs);await SourceChecks.Run(inputs);return 0;}
     if(command=="verify-inputs"){await inputs.VerifyInputs();return 0;}
     if(command!="plan"){await Workflow.Execute(command!,inputs);return 0;}
     var inventory=new Snapshot(new WindowsInventory().Read());
     foreach(var adapter in inventory.Read().Adapters)Console.WriteLine($"Adapter {adapter.HardwareId} driver {adapter.DriverVersion}");
-    var gpu=new Prerequisites(inventory,GpuPolicy.Load(new MemoryStream(inputs.Gpu))).Inspect();
+    var gpu=ProvisioningAdmission.Inspect(inputs.Profile,inventory,inputs.Gpu);
     var resources=ProvisioningResources.Measure(Inputs.Root);
     Console.WriteLine($"GPU policy: {gpu}; OVMS {inputs.Profile.RuntimeVersion}; publisher view only\nLLM {inputs.Profile.Llm.Repository}@{inputs.Profile.Llm.Revision}\nSTT {inputs.Profile.Whisper.Repository}@{inputs.Profile.Whisper.Revision}");
     Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
-    if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Unsupported GPU/driver for this preview.");
+    if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Not admitted by this release's provisioning policy. This is not a runtime capability result.");
     inputs.CheckSources();
     var scratch=Directory.CreateTempSubdirectory("ovms-preview-plan-");
     try
@@ -96,7 +117,7 @@ internal sealed class Inputs
         Payload=Read("experiments/4B/release.json",Bootstrap);
         Document=JsonSerializer.Deserialize<ReleaseDocument>(Payload)!; Profile=Document.Provisioning!;
         Signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read("experiments/4B/release.cms.b64")));
-        Gpu=Read("experiments/4B/gpu-development.json",Profile.GpuPolicySha256);
+        Gpu=Read(Profile.Version==1?"experiments/4B/gpu-development.json":"config/capability-v2.json",Profile.GpuPolicySha256);
         IntegrationBytes=Read("config/integration-v1.json",Profile.IntegrationProfileSha256);
         Integration=JsonSerializer.Deserialize<IntegrationProfile>(IntegrationBytes)!;
     }

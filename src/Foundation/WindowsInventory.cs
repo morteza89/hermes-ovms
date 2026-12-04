@@ -6,6 +6,21 @@ namespace HermesOvms.Installer;
 [SupportedOSPlatform("windows")]
 public sealed class WindowsInventory : IMachineInventory
 {
+    public static IReadOnlyList<(string Kind,string Name,string Vendor)> ComputeDevices()
+    {
+        dynamic locator=Activator.CreateInstance(Type.GetTypeFromProgID("WbemScripting.SWbemLocator",true)!)!;
+        dynamic services=locator.ConnectServer(".",@"root\cimv2");
+        var result=new List<(string,string,string)>();
+        foreach(dynamic row in services.ExecQuery("SELECT Name, Manufacturer FROM Win32_Processor"))
+            result.Add(("CPU",(string?)row.Name??"unknown",(string?)row.Manufacturer??"unknown"));
+        try
+        {
+            foreach(dynamic row in services.ExecQuery("SELECT Name, Manufacturer FROM Win32_PnPEntity WHERE PNPClass='ComputeAccelerator' OR PNPClass='NeuralProcessor'"))
+                result.Add(("Accelerator",(string?)row.Name??"unknown",(string?)row.Manufacturer??"unknown"));
+        }
+        catch(COMException){result.Add(("Accelerator inventory","WMI unavailable; use OpenVINO enumeration","unknown"));}
+        return result;
+    }
     public Machine Read()
     {
         dynamic locator = Activator.CreateInstance(Type.GetTypeFromProgID("WbemScripting.SWbemLocator", true)!)!;

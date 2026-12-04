@@ -79,7 +79,7 @@ internal static class Workflow
         bool installing=command is "install" or "repair";
         if(installing)
         {
-            var compatibility=new Prerequisites(new WindowsInventory(),GpuPolicy.Load(new MemoryStream(inputs.Gpu))).Inspect();
+            var compatibility=ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu);
             if(compatibility!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException($"{compatibility}: see plan for detected hardware IDs and driver versions. No installation started.");
             inputs.CheckSources(); var budget=ProvisioningResources.Measure(Root);
             if(budget.DiskBytes<inputs.Disk || budget.AvailableBytes<inputs.Profile.MinimumAvailableBytes || budget.CommitBytes<inputs.Profile.MinimumCommitBytes)throw new IOException("Insufficient install resources; see plan. No installer state changed.");
@@ -147,7 +147,8 @@ internal static class Workflow
             Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
         }
         if(state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("Incomplete installation; run repair.");
-        if(new Prerequisites(new WindowsInventory(),GpuPolicy.Load(new MemoryStream(inputs.Gpu))).Inspect()!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches policy.");
+        if(inputs.Profile.Version!=1)throw new IOException("Capability launch requires an enrolled model execution binding; discovery alone does not authorize inference.");
+        if(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches legacy policy.");
         var dir=Path.Combine(Root,"ovms-deployment-v1");
         var llm=command=="run-llm";int port=new Uri(inputs.Integration.BaseUrl).Port+(llm?0:2);
         var service=new ServiceDefinition(1,llm?ServiceKind.Llm:ServiceKind.Whisper,Path.Combine(dir,"ovms","ovms.exe"),Path.Combine(dir,llm?"llm.json":"whisper.json"),port,port+1,llm?inputs.Profile.Llm.Alias:inputs.Profile.Whisper.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");

@@ -90,8 +90,7 @@ public sealed class ProvisioningCache(ReleaseAuthority authority, ArtifactDownlo
         }
         if (!Enum.IsDefined(view)) throw ReleaseAuthority.Invalid();
         if (view == ModelView.DevelopmentOverlay) VerifiedInput(overlay, profile.CandidateGenerationSha256);
-        var policy = GpuPolicy.Load(new MemoryStream(VerifiedInput(gpuPolicy, profile.GpuPolicySha256)));
-        if (new Prerequisites(inventory, policy).Inspect() != PrerequisiteResult.MatchesConfiguredPolicy) throw new InvalidOperationException("Hardware or driver not approved by supplied policy.");
+        if (ProvisioningAdmission.Inspect(profile,inventory,gpuPolicy) != PrerequisiteResult.MatchesConfiguredPolicy) throw new InvalidOperationException("Host not approved by the signed provisioning policy.");
         detectHermes(profile, VerifiedInput(integrationProfile, profile.IntegrationProfileSha256));
         var resources = measure(root.Root);
         if (resources.AvailableBytes < profile.MinimumAvailableBytes || resources.CommitBytes < profile.MinimumCommitBytes ||

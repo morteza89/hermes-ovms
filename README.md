@@ -1,5 +1,7 @@
 # Hermes + Intel OVMS Windows developer preview
 
+**One installer across Intel generations:** see the [capability policy and Panther Lake diagnostic](docs/capability-admission.md). The exact GPU/driver gate below belongs to the **historical signed sequence 1**, not the product's definition of compatible hardware. An unsigned successor is not an install authorization.
+
 **Milestone 4B is open.** This is an opt-in, per-user installer for an isolated stock-Hermes configuration, Intel OVMS 2026.5.0, Qwen3.5-4B and Whisper. It is not a production release or a general Intel GPU compatibility claim. Start on the **second PC**, not the preserved incident laptop. These commands do not require its journal, signing key, user account, file IDs or model cache.
 
 ## A. Clone and build
@@ -45,7 +47,7 @@ Invoke-Preview self-test
 
 ## B. Check the actual PC
 
-Windows x64 client build 22621+, qualified current-user stock Hermes MSIX, and a signed-approved GPU **and driver pair** are mandatory. `plan` prints actual adapter IDs/versions, authenticates the development lock and queries the pinned Hermes CLI in a temporary isolated home. Currently **only** `PCI\VEN_8086&DEV_64A0&SUBSYS_8CDE103C&REV_04` + `32.0.101.9028` is listed. Extra memory does not qualify another adapter. Stop on mismatch; record actual inventory for independent qualification and a separately signed policy. Do not edit the allowlist. Hermes must already be the qualified official MSIX; do not downgrade or modify another registration.
+Windows x64 client build 22621+ and the qualified current-user stock Hermes MSIX are required. The active v1 development lock additionally requires its legacy GPU/driver pair. `plan` reports actual adapter IDs/versions. Under v1 only `PCI\VEN_8086&DEV_64A0&SUBSYS_8CDE103C&REV_04` + `32.0.101.9028` passes provisioning. A mismatch is **not** a failed OpenVINO test. Use the capability diagnostic; do not edit the allowlist or issue per-PC locks. Hermes must already be the qualified official MSIX; do not downgrade or modify another registration.
 
 ```powershell
 $profileSpec = Get-Content config/integration-v1.json -Raw | ConvertFrom-Json
