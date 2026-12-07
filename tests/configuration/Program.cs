@@ -37,6 +37,9 @@ var root=Directory.CreateTempSubdirectory("ovms-config-").FullName;
         }
         var receipt=DeploymentTree.Create(parent,identity,Write); DeploymentTree.Check(parent,receipt);Check(File.Exists(Path.Combine(directory,"model/weights.bin")),"4B atomic installation and verified reuse");
         Denied(()=>DeploymentTree.Create(parent,identity,Write),"4B existing tree never overwritten");
+        var ownedFile=Path.Combine(directory,"model/weights.bin");File.Move(ownedFile,ownedFile+".original");File.Copy(ownedFile+".original",ownedFile);File.Delete(ownedFile+".original");
+        try{DeploymentTree.Check(parent,receipt);throw new Exception("Replacement accepted");}catch(IOException error){Check(error.Message.Contains("model/weights.bin",StringComparison.Ordinal),"4B replacement diagnostic identifies member");}
+        Directory.Delete(directory,true);receipt=DeploymentTree.Create(parent,identity,Write);
         var model=Path.Combine(directory,"model");Directory.Move(model,model+"-original");Directory.CreateDirectory(model);
         Denied(()=>DeploymentTree.Check(parent,receipt,true),"4B replacement directory preserved");Directory.Delete(model);Directory.Move(model+"-original",model);
         var foreign=Path.Combine(model,"user.txt");File.WriteAllText(foreign,"keep");Denied(()=>DeploymentTree.Check(parent,receipt,true),"4B foreign member prevents whole removal");

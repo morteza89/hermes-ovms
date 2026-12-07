@@ -42,6 +42,7 @@ internal static class Fixture
         if (File.Exists(path + ".launch") && (Environment.CurrentDirectory != Path.GetDirectoryName(Environment.ProcessPath) ||
             Environment.GetEnvironmentVariable("PATH") != Environment.SystemDirectory ||
             Environment.GetEnvironmentVariable("SystemRoot") != Path.GetDirectoryName(Environment.SystemDirectory) ||
+            Environment.GetEnvironmentVariable("PYTHONDONTWRITEBYTECODE") != "1" ||
             Environment.GetEnvironmentVariable("HERMES_FIXTURE_PARENT_ONLY") != null)) return 83;
         string alias = Path.GetFileNameWithoutExtension(path);
         if (File.Exists(path + ".inherit") && File.ReadAllText(path + ".inherit").Split(' ') is [var name, var value])

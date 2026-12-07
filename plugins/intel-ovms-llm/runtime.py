@@ -66,6 +66,7 @@ def ensure_llm_started(timeout_seconds=120) -> bool:
             ],
             cwd=str(executable.parent),
             creationflags=creation_flags,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

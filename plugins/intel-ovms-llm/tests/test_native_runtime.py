@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,15 @@ class NativeRuntimeCases(unittest.TestCase):
 
     def test_aliases_ignore_missing_config(self):
         self.assertEqual(runtime.current_aliases_from_config(), ())
+
+    def test_launch_disables_bytecode_writes(self):
+        executable = runtime.ovms_executable()
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        runtime.ovms_llm_config().touch()
+        with patch.object(runtime, "ovms_is_ready", side_effect=[False, True]), patch.object(runtime.subprocess, "Popen") as launch:
+            self.assertTrue(runtime.ensure_llm_started())
+        self.assertEqual(launch.call_args.kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
 
 
 if __name__ == "__main__":
