@@ -31,6 +31,67 @@ public sealed record ProvisioningResources(long DiskBytes, long AvailableBytes, 
 public enum ModelView { Publisher, DevelopmentOverlay }
 public sealed record CachedRelease(string LockSha256, ModelView RequestedView, IReadOnlyDictionary<string, Guid> Operations);
 
+// A ref struct cannot live across an await, so the thread-affine release mutex is always released by the thread that acquired it.
+public ref struct ReleaseRemoval
+{
+    private readonly RemovalSession? session;
+    internal ReleaseRemoval(RemovalSession session) => this.session = session;
+    private readonly RemovalSession Session => session ?? throw new InvalidOperationException("No release removal lease.");
+    public readonly string LockSha256 => Session.LockDigest;
+    // Re-reads the accepted floor under the held mutex before every change; grants no fetch, accept or execute rights.
+    public readonly void Mutate(Action change) => Session.Mutate(change);
+    public readonly void RemoveCached() => Session.RemoveCached();
+    public readonly void Dispose() => session?.Dispose();
+}
+
+internal sealed class RemovalSession : IDisposable
+{
+    private readonly ReleaseAuthority authority;
+    private readonly ReleaseGuard guard;
+    private readonly RemovalAuthorization removal;
+    private readonly CachedRelease? receipt;
+    private readonly int thread = Environment.CurrentManagedThreadId;
+    private bool disposed;
+
+    internal RemovalSession(ReleaseAuthority authority, string expectedRootIdentity, byte[] payload, byte[] signature, CachedRelease? receipt)
+    {
+        this.authority = authority; this.receipt = receipt;
+        guard = new ReleaseGuard(authority.Root, exclusive: true);
+        try
+        {
+            if (guard.Directory.RootIdentity != expectedRootIdentity) throw new InvalidDataException("Private cache directory was replaced.");
+            removal = authority.AuthorizeRemoval(guard, payload, signature);
+            if (receipt != null && (!removal.Provisioned || receipt.LockSha256 != removal.LockDigest ||
+                !removal.Artifacts.Select(artifact => artifact.Id).ToHashSet().SetEquals(receipt.Operations.Keys))) throw ReleaseAuthority.Invalid();
+        }
+        catch { guard.Dispose(); throw; }
+    }
+
+    internal string LockDigest => removal.LockDigest;
+
+    private void Require()
+    {
+        if (disposed || Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("Release removal lease is not held by this thread.");
+        authority.RequireRemovable(removal, guard.Directory.Root);
+    }
+
+    internal void Mutate(Action change) { Require(); change(); }
+
+    internal void RemoveCached()
+    {
+        if (receipt == null) throw ReleaseAuthority.Invalid();
+        Require();
+        ProvisioningCache.RemoveHeld(guard.Directory.Root, removal, receipt);
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        if (Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("Release mutex must be released by its owning thread.");
+        disposed = true; guard.Dispose();
+    }
+}
+
 public sealed class ProvisioningCache(ReleaseAuthority authority, ArtifactDownloader downloader, IDiagnostics diagnostics)
 {
     public static string InspectRootIdentity(string privateRoot)
@@ -39,30 +100,40 @@ public sealed class ProvisioningCache(ReleaseAuthority authority, ArtifactDownlo
         return root.RootIdentity;
     }
 
-    public void RemoveCached(string expectedRootIdentity, byte[] payload, byte[] signature, CachedRelease receipt)
+    public void RemoveCached(string expectedRootIdentity, byte[] payload, byte[] signature, CachedRelease receipt)=>
+        RemoveCached(authority,expectedRootIdentity,payload,signature,receipt);
+
+    public static void RemoveCached(ReleaseAuthority authority, string expectedRootIdentity, byte[] payload, byte[] signature, CachedRelease receipt)
     {
-        using var root=new PrivateStageDirectory(authority.Root);
-        if(root.RootIdentity!=expectedRootIdentity) throw new InvalidDataException("Private cache directory was replaced.");
-        var targets=authority.Accept(payload,signature);
-        if(targets[0].Provisioning==null || receipt.LockSha256!=targets[0].LockDigest || !targets.Select(target=>target.Artifact.Id).ToHashSet().SetEquals(receipt.Operations.Keys)) throw ReleaseAuthority.Invalid();
-        using var guard=new ReleaseGuard(root.Root);
-        foreach(var target in targets)
+        using var removal=BeginRemoval(authority,expectedRootIdentity,payload,signature,receipt);
+        removal.RemoveCached();
+    }
+
+    // Deletion-only and expiry-tolerant, against the existing accepted floor only; the release mutex stays held until disposal.
+    public static ReleaseRemoval BeginRemoval(ReleaseAuthority authority, string expectedRootIdentity, byte[] payload, byte[] signature, CachedRelease? receipt)=>
+        new(new RemovalSession(authority,expectedRootIdentity,payload,signature,receipt));
+
+    internal static void RemoveHeld(string root, RemovalAuthorization removal, CachedRelease receipt)
+    {
+        // Validate every receipt before the first deletion so an invalid one leaves the whole cache untouched.
+        var plan=new List<(Artifact Artifact,Guid Operation,string Journal,string File,string FileIdentity,string JournalIdentity)>();
+        foreach(var artifact in removal.Artifacts)
         {
-            authority.RequireCurrent(target,root.Root);
-            var artifact=target.Artifact; var operation=receipt.Operations[artifact.Id];
-            var journal=Path.Combine(root.Root,$"transaction-{artifact.Id}.json");
+            var operation=receipt.Operations[artifact.Id];
+            var journal=Path.Combine(root,$"transaction-{artifact.Id}.json");
             if(TransactionFiles.Present(journal+".next")) throw new IOException("Pending journal preserved.");
-            var file=Path.Combine(root.Root,OperationJournal.Destination(artifact.Id,artifact.Sha256.ToLowerInvariant()));
+            var file=Path.Combine(root,OperationJournal.Destination(artifact.Id,artifact.Sha256.ToLowerInvariant()));
             if(!TransactionFiles.Present(journal)){if(TransactionFiles.Present(file))throw ReleaseAuthority.Invalid();continue;}
-            OperationRecord record; string journalIdentity;
-            using(var snapshot=File.OpenRead(journal))
-            {
-                TransactionFiles.RequireOwner(snapshot,operation,"journal-"+artifact.Id);
-                journalIdentity=TransactionFiles.Identity(snapshot.SafeFileHandle);
-                record=OperationJournal.Read(snapshot,artifact);
-                if(record.Phase!=OperationPhase.Committed || record.Operation!=operation || record.FileIdentity==null)throw ReleaseAuthority.Invalid();
-            }
-            if(TransactionFiles.Present(file))TransactionFiles.DeleteVerified(file,operation,"payload-"+artifact.Id,record.FileIdentity,artifact);
+            using var snapshot=File.OpenRead(journal);
+            TransactionFiles.RequireOwner(snapshot,operation,"journal-"+artifact.Id);
+            var journalIdentity=TransactionFiles.Identity(snapshot.SafeFileHandle);
+            var record=OperationJournal.Read(snapshot,artifact);
+            if(record.Phase!=OperationPhase.Committed || record.Operation!=operation || record.FileIdentity==null)throw ReleaseAuthority.Invalid();
+            plan.Add((artifact,operation,journal,file,record.FileIdentity,journalIdentity));
+        }
+        foreach(var (artifact,operation,journal,file,fileIdentity,journalIdentity) in plan)
+        {
+            if(TransactionFiles.Present(file))TransactionFiles.DeleteVerified(file,operation,"payload-"+artifact.Id,fileIdentity,artifact);
             TransactionFiles.DeleteOwned(journal,operation,"journal-"+artifact.Id,journalIdentity);
         }
     }

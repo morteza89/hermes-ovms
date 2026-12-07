@@ -43,7 +43,7 @@ internal static class Workflow
             if(File.ReadAllText(journal+".pending")!="preserve" || JsonSerializer.Deserialize<State>(Inputs.Read(journal))!=state with {Removing=true})throw new IOException("Partial state changed.");
             Console.WriteLine("PASS first create, exclusion, resume, removal transition and pending-write preservation.");
             var home=Directory.CreateDirectory(Path.Combine(temp.FullName,"home")).FullName;
-            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Path.GetFullPath("plugins/intel-ovms-stt"));
+            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"));
             var sentinel=Path.Combine(home,"user-note.txt");File.WriteAllText(sentinel,"keep");
             for(var cycle=0;cycle<3;cycle++)
             {
@@ -81,6 +81,11 @@ internal static class Workflow
     internal static async Task Execute(string command,Inputs inputs)
     {
         bool installing=command is "install" or "repair";
+        bool removing=command is "rollback" or "uninstall";
+        bool fresh=!Directory.Exists(Root);
+        if(fresh && command!="install")throw new IOException("No developer preview installation.");
+        var authority=inputs.Authority(Root);
+        if(installing)authority.Preflight(inputs.Payload,inputs.Signature);
         if(installing)
         {
             var compatibility=ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu);
@@ -88,8 +93,6 @@ internal static class Workflow
             inputs.CheckSources(); var budget=ProvisioningResources.Measure(Root);
             if(budget.DiskBytes<inputs.Disk || budget.AvailableBytes<inputs.Profile.MinimumAvailableBytes || budget.CommitBytes<inputs.Profile.MinimumCommitBytes)throw new IOException("Insufficient install resources; see plan. No installer state changed.");
         }
-        bool fresh=!Directory.Exists(Root);
-        if(fresh && command!="install")throw new IOException("No developer preview installation.");
         if(fresh)Directory.CreateDirectory(Root);
         var identity=ProvisioningCache.InspectRootIdentity(Root);
         if(fresh && Directory.EnumerateFileSystemEntries(Root).Any() || !fresh && !File.Exists(Journal))throw new IOException("Refusing to adopt unknown preview directory.");
@@ -99,12 +102,11 @@ internal static class Workflow
         var state=fresh ? new State(identity,Inputs.Bootstrap) : JsonSerializer.Deserialize<State>(Inputs.Read(Journal))??throw new InvalidDataException("Invalid preview receipt.");
         if(state.RootId!=identity || state.Digest!=Inputs.Bootstrap || state.Cache!=null && (state.Cache.RequestedView!=ModelView.Publisher || state.Cache.LockSha256!=Inputs.Bootstrap))throw new IOException("Preview identity mismatch.");
         if(fresh)Save(state,false);
-        var authority=inputs.Authority(Root);
-        var targets=authority.Accept(inputs.Payload,inputs.Signature);
+        var targets=removing ? null : authority.Accept(inputs.Payload,inputs.Signature);
         var diagnostics=new JsonDiagnostics(Console.Out);
-        using var downloader=new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromHours(2),diagnostics,3,
+        using var downloader=targets==null ? null : new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromHours(2),diagnostics,3,
             inputs.Import==null ? new PublisherSources(targets) : new LocalInputs(inputs));
-        var cache=new ProvisioningCache(authority,downloader,diagnostics);
+        var cache=downloader==null ? null : new ProvisioningCache(authority,downloader,diagnostics);
         if(state.HomeId==null && installing)
         {
             if(Directory.Exists(Home))throw new IOException("Unreceipted preview home; not adopted.");
@@ -112,13 +114,13 @@ internal static class Workflow
         }
         if(state.HomeId==null || ProvisioningCache.InspectRootIdentity(Home)!=state.HomeId)throw new IOException("Missing or replaced preview profile; not modified.");
         var detected=installing ? HermesInstallation.Detect(inputs.Integration,Home) : new HermesInstallation("",Home);
-        var config=new ConfigurationManager(detected,inputs.Integration,Path.GetFullPath("plugins/intel-ovms-stt"));
+        var config=new ConfigurationManager(detected,inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"));
         void Apply(IntegrationAction action){var plan=config.Preview(action);config.Apply(plan);foreach(var notice in plan.Notices)Console.WriteLine(notice);}
         if(command=="verify-installed")
         {
             if(state.Removing || state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("No complete preview installation to verify.");
             var reader=new VerifiedReader(authority,diagnostics);
-            if(state.Cache.Operations.Count!=targets.Count)throw new InvalidDataException("Incomplete artifact receipts.");
+            if(state.Cache.Operations.Count!=targets!.Count)throw new InvalidDataException("Incomplete artifact receipts.");
             foreach(var target in targets){using var verified=await reader.OpenAsync(target,state.Cache.Operations[target.Artifact.Id],ArtifactUse.InspectBytes);}
             using var held=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
             foreach(var action in new[]{IntegrationAction.Register,IntegrationAction.ActivateLlm,IntegrationAction.ActivateStt})
@@ -130,17 +132,20 @@ internal static class Workflow
         }
         if(command is "rollback" or "uninstall")
         {
+            // Signed, floor-matched authorization is required even without a cache receipt; the mutex is held through the last receipt write.
+            using var removal=ProvisioningCache.BeginRemoval(authority,identity,inputs.Payload,inputs.Signature,state.Cache);
+            if(!removal.LockSha256.Equals(state.Digest,StringComparison.OrdinalIgnoreCase))throw new IOException("Removal release does not match preview receipt; not modified.");
             if(state.Tree!=null)DeploymentTree.Check(Root,state.Tree);
-            if(!state.Removing)Save(state=state with {Removing=true});
-            Apply(IntegrationAction.Remove);
-            if(state.Enrollment!=null){DeploymentTree.Withdraw(Root,state.Enrollment,state.Tree);Save(state=state with {Tree=null,Enrollment=null});}
-            if(state.Cache!=null){cache.RemoveCached(identity,inputs.Payload,inputs.Signature,state.Cache);Save(state=state with {Cache=null});}
-            Save(state with {Removing=false}); Console.WriteLine("Removed receipted preview content. Kept private control state, release floor and any user profile data. No main-profile changes.");return;
+            if(!state.Removing)removal.Mutate(()=>Save(state=state with {Removing=true}));
+            removal.Mutate(()=>Apply(IntegrationAction.Remove));
+            if(state.Enrollment!=null)removal.Mutate(()=>{DeploymentTree.Withdraw(Root,state.Enrollment,state.Tree);Save(state=state with {Tree=null,Enrollment=null});});
+            if(state.Cache!=null){removal.RemoveCached();removal.Mutate(()=>Save(state=state with {Cache=null}));}
+            removal.Mutate(()=>Save(state with {Removing=false})); Console.WriteLine("Removed receipted preview content. Kept private control state, release floor and any user profile data. No main-profile changes.");return;
         }
         if(state.Removing)throw new IOException("Incomplete removal; resume uninstall or review receipts.");
         if(installing)
         {
-            var cached=await cache.PrepareAsync(identity,inputs.Payload,inputs.Signature,ModelView.Publisher,inputs.IntegrationBytes,inputs.Gpu,[],(approved,_)=>{
+            var cached=await cache!.PrepareAsync(identity,inputs.Payload,inputs.Signature,ModelView.Publisher,inputs.IntegrationBytes,inputs.Gpu,[],(approved,_)=>{
                 if(approved.HermesVersion!=inputs.Integration.CliVersion || approved.RuntimeVersion!=inputs.Integration.OvmsVersion)throw new InvalidDataException("Profile version mismatch.");
             });
             Save(state=state with {Cache=cached});

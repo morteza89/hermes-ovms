@@ -1,0 +1,9 @@
+name: intel-ovms-llm
+version: 0.0.1
+description: EXPERIMENTAL, disabled. Manager-approved loopback OVMS Chat Completions transport; registers nothing.
+manifest_version: 2
+# Exact versions whose internals the transport relies on (Python >= 3.11). Hermes only surfaces these; it never installs them.
+python_dependencies:
+  - openai==2.24.0
+  - httpx==0.28.1
+  - httpcore==1.0.9

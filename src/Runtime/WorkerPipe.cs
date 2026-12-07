@@ -9,8 +9,25 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HermesOvms.RuntimeManager;
 
-public sealed class WorkerPipe(ServiceSupervisor service, Process worker)
+// Whisper keeps the original untagged frames; other kinds append a kind tag to every request so a client of one kind never matches another.
+public sealed class WorkerPipe
 {
+    public const byte LlmTag = 0x4C;
+    private readonly ServiceSupervisor service;
+    private readonly Process worker;
+
+    public WorkerPipe(ServiceSupervisor service, Process worker) : this(service, worker, ServiceKind.Whisper) { }
+
+    public WorkerPipe(ServiceSupervisor service, Process worker, ServiceKind kind)
+    {
+        if (kind is not (ServiceKind.Whisper or ServiceKind.Llm) || service.Service != kind)
+            throw new ArgumentException("Worker kind does not match the supervised service.", nameof(kind));
+        this.service = service; this.worker = worker; Service = kind;
+    }
+
+    public ServiceKind Service { get; }
+    private int HelloLength => Service == ServiceKind.Whisper ? 18 : 19;
+
     [DllImport("kernel32", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
 
@@ -79,8 +96,9 @@ public sealed class WorkerPipe(ServiceSupervisor service, Process worker)
                 if (++admitted > 32) continue;
                 byte[] frame = new byte[64];
                 int length = await pipe.ReadAsync(frame, deadline.Token);
-                if (length != 18 || !pipe.IsMessageComplete || frame[0] != 1 || frame[1] != 1 || new Guid(frame.AsSpan(2,16)) != Instance ||
-                    service.Current is not { Service: ServiceKind.Whisper } generation || worker.HasExited) continue;
+                if (length != HelloLength || !pipe.IsMessageComplete || frame[0] != 1 || frame[1] != 1 || new Guid(frame.AsSpan(2,16)) != Instance ||
+                    (Service == ServiceKind.Llm && frame[18] != LlmTag) ||
+                    service.Current is not { } generation || generation.Service != Service || worker.HasExited) continue;
                 byte[] alias = Encoding.ASCII.GetBytes(generation.ModelAlias);
                 byte[] reply = new byte[21 + alias.Length];
                 reply[0] = 1; reply[1] = 1; generation.Generation.TryWriteBytes(reply.AsSpan(2));
@@ -88,11 +106,13 @@ public sealed class WorkerPipe(ServiceSupervisor service, Process worker)
                 reply[20] = checked((byte)alias.Length); alias.CopyTo(reply, 21);
                 await pipe.WriteAsync(reply, deadline.Token);
                 length = await pipe.ReadAsync(frame, deadline.Token);
-                if (length != 20 || !pipe.IsMessageComplete || frame[0] != 1 || frame[1] != 2 || new Guid(frame.AsSpan(2,16)) != generation.Generation) continue;
+                int request = HelloLength + 2;
+                if (length != request || !pipe.IsMessageComplete || frame[0] != 1 || frame[1] != 2 || new Guid(frame.AsSpan(2,16)) != generation.Generation ||
+                    (Service == ServiceKind.Llm && frame[20] != LlmTag)) continue;
                 int port = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(18));
-                if (port == 0 || !service.ApprovesWorkerConnection(generation, worker, port)) continue;
+                if (port == 0 || !service.ApprovesWorkerConnection(generation, worker, port, Service)) continue;
                 frame[1] = 3;
-                await pipe.WriteAsync(frame.AsMemory(0,20), deadline.Token);
+                await pipe.WriteAsync(frame.AsMemory(0,request), deadline.Token);
             }
             catch (IOException) { }
             catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }

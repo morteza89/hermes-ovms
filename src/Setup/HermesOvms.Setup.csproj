@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**\bin\**;**\obj\**</DefaultItemExcludes>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseAppHost>true</UseAppHost>
+    <AssemblyName>HermesOvms.Setup</AssemblyName>
+    <RootNamespace>HermesOvms.Setup</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <PreviewProjectPath>..\Preview\Preview.csproj</PreviewProjectPath>
+    <PreviewBundleRelativeDir>preview-bundle\</PreviewBundleRelativeDir>
+    <PreviewPublishFramework>net10.0-windows</PreviewPublishFramework>
+    <PreviewPublishRuntimeIdentifier>win-x64</PreviewPublishRuntimeIdentifier>
+    <PreviewLockFilePath>$(MSBuildProjectDirectory)\..\Preview\packages.lock.json</PreviewLockFilePath>
+    <PublishBundledPreviewOnBuild Condition="'$(PublishBundledPreviewOnBuild)' == ''">true</PublishBundledPreviewOnBuild>
+    <PublishBundledPreviewOnPublish Condition="'$(PublishBundledPreviewOnPublish)' == ''">true</PublishBundledPreviewOnPublish>
+    <PreviewRestoreAndPublishProperties>Configuration=$(Configuration);TargetFramework=$(PreviewPublishFramework);RuntimeIdentifier=$(PreviewPublishRuntimeIdentifier);SelfContained=true;RestoreLockedMode=true;RestorePackagesWithLockFile=true</PreviewRestoreAndPublishProperties>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\HermesBootstrap\HermesBootstrap.csproj" />
+    <ProjectReference Include="..\Configuration\Configuration.csproj" />
+  </ItemGroup>
+
+  <Target Name="ValidatePreviewLockPolicy" BeforeTargets="PublishBundledPreviewForBuild;PublishBundledPreviewForPublish">
+    <Error
+      Condition="!Exists('$(PreviewLockFilePath)')"
+      Text="Locked restore policy requires src/Preview/packages.lock.json. Setup build will not create or update lockfiles automatically; update lockfiles in a dedicated dependency maintenance change." />
+  </Target>
+
+  <Target Name="PublishBundledPreviewForBuild" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishBundledPreviewOnBuild)' == 'true'">
+    <PropertyGroup>
+      <_SetupPreviewBundleDir>$([System.IO.Path]::GetFullPath('$(OutDir)$(PreviewBundleRelativeDir)', '$(MSBuildProjectDirectory)'))</_SetupPreviewBundleDir>
+    </PropertyGroup>
+
+    <MSBuild
+      Projects="$(PreviewProjectPath)"
+      Targets="Restore"
+      Properties="$(PreviewRestoreAndPublishProperties)" />
+    <MSBuild
+      Projects="$(PreviewProjectPath)"
+      Targets="Publish"
+      Properties="$(PreviewRestoreAndPublishProperties);PublishSingleFile=false;PublishDir=$(_SetupPreviewBundleDir);NoRestore=true" />
+  </Target>
+
+  <Target Name="PublishBundledPreviewForPublish" AfterTargets="Publish" Condition="'$(DesignTimeBuild)' != 'true' and '$(PublishDir)' != '' and '$(PublishBundledPreviewOnPublish)' == 'true'">
+    <PropertyGroup>
+      <_SetupPublishPreviewBundleDir>$([System.IO.Path]::GetFullPath('$(PublishDir)$(PreviewBundleRelativeDir)', '$(MSBuildProjectDirectory)'))</_SetupPublishPreviewBundleDir>
+    </PropertyGroup>
+
+    <MSBuild
+      Projects="$(PreviewProjectPath)"
+      Targets="Restore"
+      Properties="$(PreviewRestoreAndPublishProperties)" />
+    <MSBuild
+      Projects="$(PreviewProjectPath)"
+      Targets="Publish"
+      Properties="$(PreviewRestoreAndPublishProperties);PublishSingleFile=false;PublishDir=$(_SetupPublishPreviewBundleDir);NoRestore=true" />
+  </Target>
+</Project>

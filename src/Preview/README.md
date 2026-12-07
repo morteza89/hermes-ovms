@@ -1,6 +1,8 @@
 # Hermes + Intel OVMS developer preview
 
-**Milestone 4B OPEN.** Start with the [second-PC build and operator runbook](../../README.md). This opt-in x64 Windows console apphost is framework-dependent (.NET 10); it is not a signed standalone installer. Installation downloads signed, pinned publisher inputs or reads an explicit authorized import. No elevation, service registration, driver changes, automatic launch or edits to the main Hermes home. Run from any checkout root in unelevated PowerShell.
+**Milestone 4B OPEN.** Start with the [second-PC build and operator runbook](../../README.md). This opt-in x64 Windows console apphost is framework-dependent (.NET 10); it is not a signed standalone installer. Installation downloads signed, pinned publisher inputs or reads an explicit authorized import. No elevation, service registration, driver changes, automatic launch or edits to the main Hermes home. Build output carries its pinned inputs beside the apphost and can run from any working directory.
+
+A self-contained `win-x64` publish can include the .NET runtime, but still requires the accompanying asset directories and remains a command-line developer preview, not a double-click installer. It does not install Hermes or enable authenticated end-to-end inference.
 
 ```powershell
 dotnet restore src/Preview/Preview.csproj --locked-mode
@@ -10,7 +12,7 @@ $setup = (Get-Item -LiteralPath '.\src\Preview\bin\Release\net10.0-windows\Herme
 & $setup verify-inputs
 ```
 
-`plan` uses the pinned official Hermes MSIX CLI with a new temporary home. It reports actual adapter, driver, versions, destination, input sizes and admission floors; blocked admission exits nonzero. `verify-inputs` checks detached CMS, validity, the pinned release digest, all artifact lengths and hashes, graphs and plugin pins. With no import it streams the full 5.35 GB without saving it. It does not install. Signed release sequence 1 expires **2026-12-18 02:06:57 UTC**. Do not change the clock or skip checks. Lifecycle operations need a valid release and its source checkout; expired-release removal/recovery is not qualified.
+`plan` uses the pinned official Hermes MSIX CLI with a new temporary home. It reports actual adapter, driver, versions, destination, input sizes and admission floors; blocked admission exits nonzero. `verify-inputs` checks detached CMS, validity, the pinned release digest, all artifact lengths and hashes, graphs and plugin pins. With no import it streams the full 5.35 GB without saving it. It does not install. Signed release sequence 1 expires **2026-12-18 02:06:57 UTC**. Do not change the clock or skip checks. Installation and execution require a current release. Fixture-tested removal after expiry requires the original signed release, matching existing acceptance floor and owned receipts; physical recovery is not qualified.
 
 ## Install and maintain
 

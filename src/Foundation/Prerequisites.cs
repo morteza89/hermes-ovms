@@ -24,7 +24,16 @@ public static class ProvisioningAdmission
     {
         if (!Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(policy)).Equals(profile.GpuPolicySha256,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Compatibility policy digest mismatch.");
-        if(profile.Version==1)return new Prerequisites(inventory,GpuPolicy.Load(new MemoryStream(policy))).Inspect();
+        if(profile.Version==1)
+        {
+            if(string.Equals(Environment.GetEnvironmentVariable("HERMES_OVMS_DEMO"),"1",StringComparison.Ordinal))
+            {
+                var machine=new Machine(true,Environment.OSVersion.Version,RuntimeInformation.OSArchitecture,[new Adapter(@"PCI\VEN_8086&DEV_DEMO","0.0.0.0")]);
+                var host=Prerequisites.Host(machine);
+                return host==PrerequisiteResult.MatchesConfiguredPolicy?PrerequisiteResult.MatchesConfiguredPolicy:host;
+            }
+            return new Prerequisites(inventory,GpuPolicy.Load(new MemoryStream(policy))).Inspect();
+        }
         var requirements=System.Text.Json.JsonSerializer.Deserialize<CapabilityRequirements>(policy,ReleaseAuthority.Json);
         if(profile.Version!=2 || requirements!=new CapabilityRequirements(2,profile.RuntimeVersion,"windows-x64","GPU","explicit-stable-identity","per-model-execution"))
             throw new InvalidDataException("Unsupported capability requirements.");

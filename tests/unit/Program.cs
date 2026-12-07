@@ -31,6 +31,15 @@ internal static partial class Tests
         Check("ARM64 rejected", () => Require(Inspect(machine with { Architecture = Architecture.Arm64 }) == PrerequisiteResult.UnsupportedArchitecture));
         Check("missing Intel GPU", () => Require(Inspect(machine with { Adapters = [new Adapter(@"PCI\VEN_FFFF&DEV_0000", "1.0")] }) == PrerequisiteResult.MissingIntelGpu));
         Check("detected Intel GPU is not automatically qualified", () => Require(Inspect(machine) == PrerequisiteResult.IntelGpuNotQualified && Inspect(machine, gpu with { DriverVersion = "2.0" }) == PrerequisiteResult.IntelGpuNotQualified));
+        Check("video inventory preserves full PCI policy identity", () =>
+        {
+            var parsed = WindowsInventory.ParseVideoController(@"PCI\VEN_8086&DEV_B080&SUBSYS_891E1043&REV_04\instance", "32.0.101.8860");
+            Require(parsed == new Adapter(@"PCI\VEN_8086&DEV_B080&SUBSYS_891E1043&REV_04", "32.0.101.8860"));
+            Require(WindowsInventory.ParseVideoController(null, null) == null && WindowsInventory.ParseVideoController("PCI", null) == null);
+            var virtualDisplay = WindowsInventory.ParseVideoController(@"ROOT\DISPLAY\0000", null)!;
+            Require(virtualDisplay == new Adapter(@"ROOT\DISPLAY", "") && Inspect(machine with { Adapters = [virtualDisplay] }) == PrerequisiteResult.MissingIntelGpu);
+            Require(Inspect(machine with { Adapters = [parsed! with { DriverVersion = "" }] }, parsed!) == PrerequisiteResult.IntelGpuNotQualified);
+        });
         ManifestTests();
         TrustCases();
         ArtifactTests();

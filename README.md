@@ -1,12 +1,54 @@
-# Hermes + Intel OVMS Windows developer preview
+# Hermes + Intel OVMS integration demo
 
-**One installer across Intel generations:** see the [capability policy and Panther Lake diagnostic](docs/capability-admission.md). The exact GPU/driver gate below belongs to the **historical signed sequence 1**, not the product's definition of compatible hardware. An unsigned successor is not an install authorization.
+## Integration status
+
+OVMS is not currently a native Hermes plugin. It is a custom provider entry plus a separate STT plugin, so switching models is not fully inside Hermes yet.
+
+Inside Hermes, `/model` currently recognizes `intel-ovms-local`, but only because OVMS serves one alias. It can switch between providers and models when the provider exposes multiple OVMS `/v1/models` entries, but this preview does not yet dynamically discover, load, or unload models. The production plugin needs to register that provider, enumerate OVMS aliases, and manage OVMS/LMM processes per selection.
+
+Today you run OVMS in one terminal and `/model` or `/new` in Hermes. Converting this to the plugin version is the remaining integration work: provider switching works inside Hermes, while OVMS manages model loading and switching behind it.
+
+This branch documents the tested Windows demo. It is not a production release or general hardware compatibility claim.
+
+## After installation
+
+The installer creates OVMS and an isolated Hermes profile. To start local LLM chat:
+
+1. Open a PowerShell window and start OVMS:
+
+Use the bundled Preview executable in the extracted installer package:
+
+```powershell
+& ".\dist\HermesOvms-Installer\preview-bundle\HermesOvms.Preview.exe" run-llm --developer-preview --approve-launch
+```
+
+Wait for the `READY` line. Keep this window open.
+
+2. Open a second PowerShell window and launch the isolated Hermes profile:
+
+```powershell
+$env:HERMES_HOME="$env:LOCALAPPDATA\HermesOvms-DeveloperPreview-2026.5.0-v1\hermes-home"
+& 'C:\Program Files\WindowsApps\NousResearch.HermesBundled_2026.6864.2132.0_x64__e60prshbsznhj\app\resources\agent-payload\bin\hermes.exe' chat --provider 'custom:intel-ovms-local' --model 'qwen3.5-4b-int4-ov'
+```
+
+Inside Hermes:
+
+- Type `/new` for a clean session.
+- Use `/model` to select providers/models when the OVMS provider exposes multiple aliases.
+- Press Ctrl+C to leave chat.
+- In the OVMS window, press Ctrl+C to stop OVMS.
+
+The isolated provider is configured at `http://127.0.0.1:18082/v1` and uses the `qwen3.5-4b-int4-ov` alias.
+
+## Original developer runbook
+
+**Intel capability work, not a one-installer compatibility claim:** see the [capability policy and Panther Lake diagnostic](docs/capability-admission.md). Broader Intel-generation support is a goal under that policy, not verified. The exact GPU/driver gate below belongs to the **historical signed sequence 1**, not the product's definition of compatible hardware. An unsigned successor is not an install authorization.
 
 **Milestone 4B is open.** This is an opt-in, per-user installer for an isolated stock-Hermes configuration, Intel OVMS 2026.5.0, Qwen3.5-4B and Whisper. It is not a production release or a general Intel GPU compatibility claim. Start on the **second PC**, not the preserved incident laptop. These commands do not require its journal, signing key, user account, file IDs or model cache.
 
 ## A. Clone and build
 
-Use unelevated x64 PowerShell, Git for Windows and the pinned Microsoft .NET x64 SDK **10.0.404** (includes the Windows Desktop framework). Use any writable local NTFS checkout. Run the apphost from the checkout root; it consumes tracked release/config/plugin inputs there. Clone **after the reviewed portability changes have been pushed**:
+Use unelevated x64 PowerShell, Git for Windows and the pinned Microsoft .NET x64 SDK **10.0.404** (includes the Windows Desktop framework). Use any writable local NTFS checkout. Build output includes the tracked release/config/plugin inputs and can be run from another working directory; keep those inputs beside the apphost. Clone **after the reviewed portability changes have been pushed**:
 
 ```powershell
 git clone https://github.com/morteza89/hermes-ovms.git
@@ -87,7 +129,7 @@ if ((Reuse-Evidence) -cne $before) { throw 'Repair changed installation receipts
 if ((Main-Hash) -ne $baseline) { throw 'Existing Hermes profile changed' }
 ```
 
-`verify-installed` rehashes the 46 committed signed artifacts, checks the enrolled deployment tree, isolated provider, LLM/STT selections and plugin. Do not interpret that as a successful inference. The selected graphs and model paths are created for this PC. Development sequence 1 expires **2026-12-18 02:06:57 UTC**. The bootstrap digest and public signer pin authorize only this development lock, not a production installer or upstream attestation. Expiry requires a reviewed new release; even removal currently needs a valid lock.
+`verify-installed` rehashes the 46 committed signed artifacts, checks the enrolled deployment tree, isolated provider, LLM/STT selections and plugin. Do not interpret that as a successful inference. The selected graphs and model paths are created for this PC. Development sequence 1 expires **2026-12-18 02:06:57 UTC**. The bootstrap digest and public signer pin authorize only this development lock, not a production installer or upstream attestation. Installation and execution require a current release. After expiry, fixture-tested removal requires the original signed release, a matching existing acceptance floor and owned receipts; physical recovery remains unqualified.
 
 ## F–K. Separately authorized live tests
 

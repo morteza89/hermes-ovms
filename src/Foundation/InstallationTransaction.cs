@@ -18,7 +18,9 @@ public sealed class InstallationTransaction(string ownedDirectory, ArtifactDownl
             cancellation.ThrowIfCancellationRequested();
             downloader.Validate(artifact); OperationJournal.ValidateIdentity(artifact);
             using var storage = new PrivateStageDirectory(ownedDirectory);
-            using var mutex = new Mutex(false, @"Global\HermesOvms-transaction-" + storage.RootIdentity);
+            var name = ReleaseGuard.Name(storage.RootIdentity);
+            ReleaseGuard.RejectReentry(name);
+            using var mutex = new Mutex(false, name);
             try { if (!mutex.WaitOne(0)) throw new TransactionBusyException(); }
             catch (AbandonedMutexException) { }
             try { return RunAsync(storage.Root, artifact, cancellation).GetAwaiter().GetResult(); }

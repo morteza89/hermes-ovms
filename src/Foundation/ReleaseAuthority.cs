@@ -36,6 +36,22 @@ public sealed class ApprovedTarget
     public bool MayRedistribute => Claim.Policy.MayRedistribute;
 }
 
+// Proves only that a previously accepted release matches the existing floor; it carries no download or execution rights.
+internal sealed class RemovalAuthorization
+{
+    private readonly ReleaseTarget[] claims;
+    internal RemovalAuthorization(ReleaseAuthority authority, ReleaseDocument document, string digest)
+    {
+        Authority = authority; Sequence = document.Sequence; LockDigest = digest; Provisioned = document.Provisioning != null; claims = document.Targets;
+    }
+    internal ReleaseAuthority Authority { get; }
+    internal long Sequence { get; }
+    internal string LockDigest { get; }
+    internal bool Provisioned { get; }
+    internal IReadOnlyList<ReleaseTarget> Claims => claims;
+    internal IEnumerable<Artifact> Artifacts => claims.Select(claim => new Artifact(claim.Id, claim.Version, new Uri(claim.Policy.Source), claim.Size, claim.Digest));
+}
+
 public sealed class ReleaseAuthority
 {
     internal static readonly JsonSerializerOptions Json = new() { RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true,
@@ -60,13 +76,69 @@ public sealed class ReleaseAuthority
     internal static InvalidDataException Invalid() => new("Release policy rejected input.");
     internal static bool Hash(string value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
     private static bool Identifier(string value) => value is { Length: > 0 and <= 80 } && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+    private static void Shape(DateTimeOffset start, DateTimeOffset end)
+    {
+        if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || end <= start || end - start > TimeSpan.FromDays(30)) throw Invalid();
+    }
     internal void Fresh(DateTimeOffset start, DateTimeOffset end)
     {
         var now = clock.GetUtcNow();
-        if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || start > now || end <= now || end <= start || end - start > TimeSpan.FromDays(30)) throw Invalid();
+        Shape(start, end);
+        if (start > now || end <= now) throw Invalid();
+    }
+
+    // Read-only gate for install/repair: validates payload shape, signer and freshness,
+    // and checks sequence/bootstrap compatibility without creating or advancing floor state.
+    public void Preflight(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature)
+    {
+        var (document, digest) = Verify(payload, signature);
+        Fresh(document.Issued, document.Expires);
+        if (!Directory.Exists(Root))
+        {
+            if (!digest.Equals(bootstrap, StringComparison.OrdinalIgnoreCase)) throw Invalid();
+            return;
+        }
+        var prior = new ReleaseFloor(Root, StoreName).Read();
+        if (prior == null ? !digest.Equals(bootstrap, StringComparison.OrdinalIgnoreCase) : document.Sequence < prior.Sequence) throw Invalid();
+        if (prior?.Sequence == document.Sequence && digest != prior.Digest) throw Invalid();
     }
 
     public IReadOnlyList<ApprovedTarget> Accept(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature)
+    {
+        var (document, digest) = Verify(payload, signature);
+        Fresh(document.Issued, document.Expires);
+        using var guard = new ReleaseGuard(Root);
+        var store = new ReleaseFloor(guard.Directory.Root, StoreName);
+        Fresh(document.Issued, document.Expires);
+        store.Advance(document, digest, bootstrap, BeforeFloorPublish);
+        return Array.AsReadOnly(document.Targets.Select(target => new ApprovedTarget(this, target, document, digest)).ToArray());
+    }
+
+    // Deletion only: validates signature and catalog but not freshness, and never creates or advances the floor.
+    // The caller must already hold the release guard for Root and keep it for every mutation this authorizes.
+    internal RemovalAuthorization AuthorizeRemoval(ReleaseGuard guard, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature)
+    {
+        var (document, digest) = Verify(payload, signature);
+        Shape(document.Issued, document.Expires);
+        var authorization = new RemovalAuthorization(this, document, digest);
+        RequireAcceptedFloor(guard.Directory.Root, authorization);
+        return authorization;
+    }
+
+    internal void RequireRemovable(RemovalAuthorization authorization, string root)
+    {
+        if (!ReferenceEquals(authorization.Authority, this)) throw Invalid();
+        RequireAcceptedFloor(root, authorization);
+    }
+
+    private void RequireAcceptedFloor(string root, RemovalAuthorization authorization)
+    {
+        var state = new ReleaseFloor(root, StoreName).Read();
+        if (state == null || state.Sequence != authorization.Sequence || state.Digest != authorization.LockDigest ||
+            authorization.Claims.Any(claim => !state.Entries.TryGetValue(claim.Id, out var entry) || entry.Fingerprint != ReleaseFloor.Fingerprint(claim))) throw Invalid();
+    }
+
+    private (ReleaseDocument Document, string Digest) Verify(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature)
     {
         if (payload.Length is 0 or > 65536 || signature.Length is 0 or > 32768) throw Invalid();
         var bytes = payload.ToArray(); var signer = DetachedLockSignature.Verify(bytes, signature.ToArray());
@@ -76,7 +148,6 @@ public sealed class ReleaseAuthority
         catch (JsonException) { throw Invalid(); }
         if (!(document.Schema == 1 && document.Provisioning == null || document.Schema == 2 && channel == "development" && document.Provisioning != null) || document.Product != product || document.Channel != channel || document.Sequence < 1 ||
             document.Sequence < key.First || document.Sequence > key.Last || document.Targets.Length is 0 or > 128) throw Invalid();
-        Fresh(document.Issued, document.Expires);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var members = new HashSet<(string Repository, string Revision, string Member)>();
         foreach (var target in document.Targets)
@@ -103,12 +174,7 @@ public sealed class ReleaseAuthority
         foreach (var target in document.Targets.Where(target => target.Policy.Kind == "model"))
             if (catalog.Any(entry => entry.Value.Kind == "model" && entry.Value.Repository == target.Policy.Repository && !ids.Contains(entry.Key))) throw Invalid();
         document.Provisioning?.Validate(document.Targets);
-        var digest = Convert.ToHexString(SHA256.HashData(bytes));
-        using var guard = new ReleaseGuard(Root);
-        var store = new ReleaseFloor(guard.Directory.Root, StoreName);
-        Fresh(document.Issued, document.Expires);
-        store.Advance(document, digest, bootstrap, BeforeFloorPublish);
-        return Array.AsReadOnly(document.Targets.Select(target => new ApprovedTarget(this, target, document, digest)).ToArray());
+        return (document, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
     internal void RequireCurrent(ApprovedTarget target, string root)
