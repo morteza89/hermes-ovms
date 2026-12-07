@@ -1,6 +1,17 @@
-# intel-ovms-llm: EXPERIMENTAL, DISABLED
+# intel-ovms-llm: native OVMS model provider
 
-**Not production. Not compatible with the pinned Hermes v0.22.0** (its source has no `ProviderProfile.create_client`/`strict_client` seam). **Disabled by default:** `register(ctx)` registers nothing and `factory.create_client(...)` always raises `FactoryDisabled` (`factory.ENABLED = False`). A profile, URL or environment variable cannot enable it.
+This provider registers `intel-ovms-local` with Hermes. It starts OVMS automatically on first chat/provider use, discovers aliases through `/v1/models`, and lets `/model` switch the active provider/model inside Hermes. It is a seamless demo integration; it does not include production signing or upstream release acceptance.
+
+Run one-shot or interactive chat:
+
+```powershell
+$env:HERMES_HOME="$env:LOCALAPPDATA\HermesOvms-DeveloperPreview-2026.5.0-v1\hermes-home"
+hermes chat --provider 'intel-ovms-local' --model 'qwen3.5-4b-int4-ov'
+```
+
+Use `/model` inside chat to select a live OVMS alias. No separate OVMS terminal is required.
+
+The provider implementation is still described below as a technical reference:
 
 ## What is implemented and verified offline
 

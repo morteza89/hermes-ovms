@@ -9,7 +9,8 @@ This directory contains a standalone Windows GUI setup foundation for Hermes + O
 - It does **not** bypass security controls, approval gates, signatures, or policy checks.
 - It can reuse stock Hermes when already present.
 - If stock Hermes is absent, it can install the pinned official Hermes MSIX bundle directly for the current user through Windows PackageManager APIs after verifying the pinned SHA-256 and signed identity.
-- It can start preview loopback OVMS (`run-llm`) after isolated staging, but this is still not inference qualification evidence.
+- It installs the native `intel-ovms-local` model-provider plugin into the isolated Hermes home. The provider starts OVMS and discovers live `/v1/models` aliases; `/model` switching is performed inside Hermes.
+- It can run preview loopback OVMS readiness checks after staging, but live chat remains a demo until provider runtime approval is fully qualified.
 - It must **not** be presented as production qualification.
 - `install` and `repair` are not download-free: after confirmation they may download about 5.35 GB (46 signed files), write an isolated `HERMES_HOME`, and select a stock, unauthenticated local HTTP chat endpoint. If that home is launched, prompts could reach a different local listener. Do not use it for private prompts.
 

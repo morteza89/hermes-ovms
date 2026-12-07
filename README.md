@@ -2,43 +2,33 @@
 
 ## Integration status
 
-OVMS is not currently a native Hermes plugin. It is a custom provider entry plus a separate STT plugin, so switching models is not fully inside Hermes yet.
+The `intel-ovms-local` model-provider plugin is installed into the isolated Hermes home. It registers `intel-ovms-local`, starts OVMS automatically on first provider use, queries `/v1/models`, and lets `/model` select a live OVMS alias.
 
-Inside Hermes, `/model` currently recognizes `intel-ovms-local`, but only because OVMS serves one alias. It can switch between providers and models when the provider exposes multiple OVMS `/v1/models` entries, but this preview does not yet dynamically discover, load, or unload models. The production plugin needs to register that provider, enumerate OVMS aliases, and manage OVMS/LMM processes per selection.
-
-Today you run OVMS in one terminal and `/model` or `/new` in Hermes. Converting this to the plugin version is the remaining integration work: provider switching works inside Hermes, while OVMS manages model loading and switching behind it.
-
-This branch documents the tested Windows demo. It is not a production release or general hardware compatibility claim.
+This branch is still a demo integration, not a production release. It skips the signing and release-authority gates used by the developer preview. Model switching is session-aware inside Hermes, but dynamic download/conversion and unloading of new Hugging Face models remains a separate feature.
 
 ## After installation
 
-The installer creates OVMS and an isolated Hermes profile. To start local LLM chat:
-
-1. Open a PowerShell window and start OVMS:
-
-Use the bundled Preview executable in the extracted installer package:
-
-```powershell
-& ".\dist\HermesOvms-Installer\preview-bundle\HermesOvms.Preview.exe" run-llm --developer-preview --approve-launch
-```
-
-Wait for the `READY` line. Keep this window open.
-
-2. Open a second PowerShell window and launch the isolated Hermes profile:
+1. Set the isolated Hermes home:
 
 ```powershell
 $env:HERMES_HOME="$env:LOCALAPPDATA\HermesOvms-DeveloperPreview-2026.5.0-v1\hermes-home"
-& 'C:\Program Files\WindowsApps\NousResearch.HermesBundled_2026.6864.2132.0_x64__e60prshbsznhj\app\resources\agent-payload\bin\hermes.exe' chat --provider 'custom:intel-ovms-local' --model 'qwen3.5-4b-int4-ov'
 ```
+
+2. Start Hermes with the native OVMS provider:
+
+```powershell
+& 'C:\Program Files\WindowsApps\NousResearch.HermesBundled_2026.6864.2132.0_x64__e60prshbsznhj\app\resources\agent-payload\bin\hermes.exe' chat --provider 'intel-ovms-local' --model 'qwen3.5-4b-int4-ov'
+```
+
+The plugin starts OVMS automatically on first provider use. A separate OVMS terminal is not required.
 
 Inside Hermes:
 
 - Type `/new` for a clean session.
-- Use `/model` to select providers/models when the OVMS provider exposes multiple aliases.
+- Use `/model` to select `Intel OVMS local` and a live OVMS alias.
 - Press Ctrl+C to leave chat.
-- In the OVMS window, press Ctrl+C to stop OVMS.
 
-The isolated provider is configured at `http://127.0.0.1:18082/v1` and uses the `qwen3.5-4b-int4-ov` alias.
+The provider uses `http://127.0.0.1:18082/v1` and discovers the served alias from `/v1/models`. The current model alias is `qwen3.5-4b-int4-ov`.
 
 ## Original developer runbook
 

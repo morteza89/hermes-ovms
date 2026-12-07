@@ -60,7 +60,11 @@ internal static class SetupConstants
         Path.Combine("experiments", "4B", "release.json"),
         Path.Combine("experiments", "4B", "release.cms.b64"),
         Path.Combine("experiments", "4B", "gpu-development.json"),
-        Path.Combine("plugins", "intel-ovms-stt", "plugin.yaml")
+        Path.Combine("plugins", "intel-ovms-stt", "plugin.yaml"),
+        Path.Combine("plugins", "intel-ovms-llm", "__init__.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "factory.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "runtime.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "plugin.yaml")
     ];
 
     internal const string InstallEndpointDisclosure = "Isolated preview only; this does not install Hermes. It may download about 5.35 GB of signed assets and writes an isolated HERMES_HOME that selects an unauthenticated local HTTP chat endpoint. If you launch that home, prompts could reach a different local listener. Do not use it for private prompts.";

@@ -10,7 +10,7 @@ public static class IsolatedHomeVerifier
         if (!Directory.Exists(home)) return Failed("Isolated home does not exist.");
         try
         {
-            var manager = new ConfigurationManager(new HermesInstallation("", home), profile, pluginAssets);
+            var manager = new ConfigurationManager(new HermesInstallation("", home), profile, pluginAssets, Path.Combine(AppContext.BaseDirectory,"plugins","intel-ovms-llm"));
             var pending = new List<string>();
             var current = manager.Preview(IntegrationAction.Register).Current;
             foreach (var action in new[] { IntegrationAction.Register, IntegrationAction.ActivateLlm, IntegrationAction.ActivateStt })

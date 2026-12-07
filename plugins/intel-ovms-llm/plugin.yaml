@@ -1,9 +1,7 @@
 name: intel-ovms-llm
-version: 0.0.1
-description: EXPERIMENTAL, disabled. Manager-approved loopback OVMS Chat Completions transport; registers nothing.
+kind: model-provider
+version: 1.0.0
+description: Intel OVMS local model provider with automatic loopback runtime startup and model discovery.
 manifest_version: 2
-# Exact versions whose internals the transport relies on (Python >= 3.11). Hermes only surfaces these; it never installs them.
 python_dependencies:
-  - openai==2.24.0
-  - httpx==0.28.1
-  - httpcore==1.0.9
+  - openai>=2.24.0,<3.0.0

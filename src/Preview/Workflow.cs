@@ -43,7 +43,7 @@ internal static class Workflow
             if(File.ReadAllText(journal+".pending")!="preserve" || JsonSerializer.Deserialize<State>(Inputs.Read(journal))!=state with {Removing=true})throw new IOException("Partial state changed.");
             Console.WriteLine("PASS first create, exclusion, resume, removal transition and pending-write preservation.");
             var home=Directory.CreateDirectory(Path.Combine(temp.FullName,"home")).FullName;
-            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"));
+            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"),Inputs.Asset("plugins/intel-ovms-llm"));
             var sentinel=Path.Combine(home,"user-note.txt");File.WriteAllText(sentinel,"keep");
             for(var cycle=0;cycle<3;cycle++)
             {
@@ -114,7 +114,7 @@ internal static class Workflow
         }
         if(state.HomeId==null || ProvisioningCache.InspectRootIdentity(Home)!=state.HomeId)throw new IOException("Missing or replaced preview profile; not modified.");
         var detected=installing ? HermesInstallation.Detect(inputs.Integration,Home) : new HermesInstallation("",Home);
-        var config=new ConfigurationManager(detected,inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"));
+        var config=new ConfigurationManager(detected,inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"),Inputs.Asset("plugins/intel-ovms-llm"));
         void Apply(IntegrationAction action){var plan=config.Preview(action);config.Apply(plan);foreach(var notice in plan.Notices)Console.WriteLine(notice);}
         if(command=="verify-installed")
         {
