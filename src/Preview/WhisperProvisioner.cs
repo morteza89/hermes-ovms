@@ -16,7 +16,7 @@ internal static class WhisperProvisioner
 
     internal sealed record Dependencies(HttpMessageHandler Handler,
         Func<string, string, CancellationToken, Task> GenerateGraph,
-        IReadOnlyList<WhisperProvisioningManifest.Member> Members,
+        IReadOnlyList<PinnedModelMember> Members,
         string GraphSha256);
 
     internal static async Task EnsureAsync(string root, CancellationToken token)
@@ -71,7 +71,7 @@ internal static class WhisperProvisioner
             {
                 if (File.Exists(model)) throw new IOException("Model path already exists and is not a directory: " + model);
                 foreach (var member in dependencies.Members)
-                    await DownloadAsync(client, stagedModel, member, token);
+                    await DownloadAsync(client, stagedModel, Alias, WhisperProvisioningManifest.Revision, member, token);
                 await VerifySnapshotAsync(stagedModel, dependencies.Members, token);
             }
 
@@ -143,7 +143,7 @@ internal static class WhisperProvisioner
         { throw new IOException("Existing ovms-models/whisper.json does not contain one safe int4 alias. Preserve it and choose or repair the configuration before provisioning.", exception); }
     }
 
-    private static async Task VerifySnapshotAsync(string directory, IReadOnlyList<WhisperProvisioningManifest.Member> members, CancellationToken token)
+    internal static async Task VerifySnapshotAsync(string directory, IReadOnlyList<PinnedModelMember> members, CancellationToken token)
     {
         foreach (var member in members)
         {
@@ -160,14 +160,14 @@ internal static class WhisperProvisioner
         }
     }
 
-    private static async Task VerifyGraphAsync(string path, string expected, CancellationToken token)
+    internal static async Task VerifyGraphAsync(string path, string expected, CancellationToken token)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
         if (!Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).Equals(expected, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Whisper graph does not match the reviewed OVMS graph; existing data was preserved.");
+            throw new InvalidDataException("Model graph does not match the reviewed OVMS graph; existing data was preserved.");
     }
 
-    private static async Task DownloadAsync(HttpClient client, string stage, WhisperProvisioningManifest.Member member, CancellationToken token)
+    internal static async Task DownloadAsync(HttpClient client, string stage, string alias, string revision, PinnedModelMember member, CancellationToken token, TimeSpan? timeout = null, Action<long, long>? progress = null, TimeSpan? idleTimeout = null)
     {
         string path = Path.Combine(stage, member.Name);
         Exception? last = null;
@@ -175,26 +175,33 @@ internal static class WhisperProvisioner
         {
             token.ThrowIfCancellationRequested();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(AttemptTimeout);
+            deadline.CancelAfter(timeout ?? AttemptTimeout);
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             try
             {
-                var uri = new Uri($"https://huggingface.co/OpenVINO/{Alias}/resolve/{WhisperProvisioningManifest.Revision}/{Uri.EscapeDataString(member.Name)}");
-                using var response = await GetAsync(client, uri, deadline.Token);
+                var uri = new Uri($"https://huggingface.co/OpenVINO/{alias}/resolve/{revision}/{Uri.EscapeDataString(member.Name)}");
+                if (idleTimeout.HasValue) idle.CancelAfter(idleTimeout.Value);
+                using var response = await GetAsync(client, uri, idle.Token);
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength is long length && length != member.Size)
                     throw new InvalidDataException("Unexpected download size for " + member.Name);
-                await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+                await using var input = await response.Content.ReadAsStreamAsync(idle.Token);
                 await using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 byte[] buffer = new byte[81920];
                 long total = 0;
+                long reported = 0;
                 int count;
-                while ((count = await input.ReadAsync(buffer, deadline.Token)) != 0)
+                while (true)
                 {
+                    if (idleTimeout.HasValue) idle.CancelAfter(idleTimeout.Value);
+                    count = await input.ReadAsync(buffer, idle.Token);
+                    if (count == 0) break;
                     total += count;
                     if (total > member.Size) throw new InvalidDataException("Download exceeds expected size for " + member.Name);
                     hash.AppendData(buffer, 0, count);
                     await output.WriteAsync(buffer.AsMemory(0, count), deadline.Token);
+                    if (progress != null && total - reported >= (512L << 20)) { reported = total; progress(total, member.Size); }
                 }
                 if (total != member.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(member.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Download does not match pinned snapshot: " + member.Name);
@@ -246,7 +253,7 @@ internal static class WhisperProvisioner
         if (process.ExitCode != 0) throw new IOException($"OVMS graph generation failed with exit code {process.ExitCode}.");
     }
 
-    private static void CheckPath(string path)
+    internal static void CheckPath(string path)
     {
         string full = Path.GetFullPath(path);
         string current = Path.GetPathRoot(full)!;

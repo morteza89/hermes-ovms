@@ -42,7 +42,7 @@ try
     var gpu=ProvisioningAdmission.Inspect(inputs.Profile,inventory,inputs.Gpu);
     var resources=ProvisioningResources.Measure(Inputs.Root);
     Console.WriteLine($"GPU policy: {gpu}; OVMS {inputs.Profile.RuntimeVersion}; publisher view only\nLLM {inputs.Profile.Llm.Repository}@{inputs.Profile.Llm.Revision}\nSTT {inputs.Profile.Whisper.Repository}@{inputs.Profile.Whisper.Revision}");
-    Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
+    Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; additional pinned Qwen 27B: {QwenProvisioningManifest.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
     if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Not admitted by this release's provisioning policy. This is not a runtime capability result.");
     inputs.CheckSources();
     var scratch=Directory.CreateTempSubdirectory("ovms-preview-plan-");
@@ -71,7 +71,7 @@ internal sealed class Inputs
     internal readonly ProvisioningProfile Profile;
     internal readonly IntegrationProfile Integration;
     internal long Size=>Document.Targets.Sum(member=>member.Size);
-    internal long Disk=>Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)));
+    internal long Disk=>checked(Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)))+QwenProvisioningManifest.Size);
     internal readonly string? Import=Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT");
     internal string Member(ReleaseTarget member)=>Path.Combine(Import??throw new InvalidOperationException("No local import selected."),member.Id);
     internal static string Asset(string path)=>Path.Combine(AppContext.BaseDirectory,path);

@@ -12,6 +12,20 @@ try
     void Write(string path, object value) => File.WriteAllText(path, JsonSerializer.Serialize(value));
     void Check(bool condition) { if (!condition) throw new Exception("Assertion failed."); passed++; }
     void Reject(Action action) { try { action(); } catch (Exception exception) when (exception is ArgumentException or IOException or InvalidDataException) { passed++; return; } throw new Exception("Expected rejection."); }
+    QwenModelCatalog.Ensure(root);
+    QwenModelCatalog.Verify(root);
+    Check(File.Exists(Path.Combine(root, "ovms-models", "llm.json")));
+    var extendedCatalog = JsonSerializer.Serialize(new { model_config_list = new[] {
+        new { config = new { name = QwenModelCatalog.SmallAlias, base_path = Path.Combine(root, "ovms-deployment-v1", "llm") } },
+        new { config = new { name = QwenModelCatalog.LargeAlias, base_path = Path.Combine(root, "ovms-models", QwenModelCatalog.LargeAlias) } },
+        new { config = new { name = "user-model", base_path = "user-model" } }
+    } });
+    File.WriteAllText(Path.Combine(root, "ovms-models", "llm.json"), extendedCatalog);
+    QwenModelCatalog.Ensure(root);
+    Check(File.ReadAllText(Path.Combine(root, "ovms-models", "llm.json")) == extendedCatalog);
+    File.WriteAllText(Path.Combine(root, "ovms-models", "llm.json"), "{}");
+    Reject(() => QwenModelCatalog.Ensure(root));
+    Check(File.ReadAllText(Path.Combine(root, "ovms-models", "llm.json")) == "{}");
     Write(builtIn, new { mediapipe_config_list = new[] { new { name = WhisperModelSelection.DefaultAlias } } });
     var result = WhisperModelSelection.Resolve(root, WhisperModelSelection.DefaultAlias);
     Check(result.Alias == WhisperModelSelection.DefaultAlias && result.ConfigPath == builtIn);

@@ -9,5 +9,6 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="../../src/Preview/WhisperModelSelection.cs" Link="WhisperModelSelection.cs" />
+    <Compile Include="../../src/Preview/QwenModelCatalog.cs" Link="QwenModelCatalog.cs" />
   </ItemGroup>
 </Project>

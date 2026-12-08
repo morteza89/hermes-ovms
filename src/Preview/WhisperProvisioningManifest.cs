@@ -1,9 +1,10 @@
+internal sealed record PinnedModelMember(string Name, long Size, string Sha256);
+
 internal static class WhisperProvisioningManifest
 {
     internal const string Revision = "95f08bc1b2b53dafaecae3d806b056adecc0be33";
     internal const string GraphSha256 = "FFE48D46E26CF002C962CAD9589D6DA9F9ADBE312F554AADEC39A9B7BA3ED63C";
-    internal sealed record Member(string Name, long Size, string Sha256);
-    internal static readonly Member[] Members =
+    internal static readonly PinnedModelMember[] Members =
     [
         new(".gitattributes", 1519, "11AD7EFA24975EE4B0C3C3A38ED18737F0658A5F75A0A96787B576A78A023361"),
         new("added_tokens.json", 34648, "3C51F66C4C21F9E126970078F11AE77A78C74AEE8DF606EE9DABA86E467108E0"),

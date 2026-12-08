@@ -67,7 +67,7 @@ internal static class SetupConstants
         Path.Combine("plugins", "intel-ovms-llm", "plugin.yaml")
     ];
 
-    internal const string InstallEndpointDisclosure = "Isolated preview only; this does not install Hermes. It may download about 5.35 GB of signed assets and writes an isolated HERMES_HOME that selects an unauthenticated local HTTP chat endpoint. If you launch that home, prompts could reach a different local listener. Do not use it for private prompts.";
+    internal const string InstallEndpointDisclosure = "Isolated preview only; this does not install Hermes. It may download about 21.3 GB of assets, including a separately pinned Qwen 27B model, and writes an isolated HERMES_HOME that selects an unauthenticated local HTTP chat endpoint. If you launch that home, prompts could reach a different local listener. Do not use it for private prompts.";
 
     internal static readonly ReadOnlyDictionary<SetupAction, string> ActionDescriptions =
         new(new Dictionary<SetupAction, string>
@@ -76,8 +76,8 @@ internal static class SetupConstants
             [SetupAction.Discover] = "Inventory only. No installation, no inference launch, and no production claim.",
             [SetupAction.VerifyInputs] = "Verifies signed release metadata and artifact digests; may read/download source bytes for verification.",
             [SetupAction.Plan] = "Runs preflight admission and stock Hermes compatibility checks; does not install Hermes or start inference.",
-            [SetupAction.Install] = "Preview install, then verify-installed. May download ~5.35 GB; selects an unauthenticated local chat endpoint in an isolated HERMES_HOME. Not for private prompts.",
-            [SetupAction.Repair] = "Preview repair, then verify-installed. May download ~5.35 GB; selects an unauthenticated local chat endpoint in an isolated HERMES_HOME. Not for private prompts.",
+            [SetupAction.Install] = "Preview install, then verify-installed. May download ~21.3 GB; selects an unauthenticated local chat endpoint in an isolated HERMES_HOME. Not for private prompts.",
+            [SetupAction.Repair] = "Preview repair, then verify-installed. May download ~21.3 GB; selects an unauthenticated local chat endpoint in an isolated HERMES_HOME. Not for private prompts.",
             [SetupAction.VerifyInstalled] = "Verifies enrolled preview payload state only; does not start working inference.",
             [SetupAction.Rollback] = "Runs developer preview rollback of owned preview state only.",
             [SetupAction.Uninstall] = "Runs developer preview uninstall of owned preview state only."

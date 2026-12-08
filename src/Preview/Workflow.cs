@@ -128,7 +128,8 @@ internal static class Workflow
                 var plan=config.Preview(action);
                 if(plan.Changes.Length!=0 || !plan.Current.TargetRegistered || !plan.Current.MainSelected || !plan.Current.SttSelected)throw new IOException("Isolated profile differs from installed plan.");
             }
-            Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
+            await QwenProvisioner.VerifyAsync(Root,CancellationToken.None);
+            Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; pinned Qwen 27B snapshot and both LLM aliases; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
         }
         if(command=="provision-whisper")
         {
@@ -163,8 +164,11 @@ internal static class Workflow
             if(state.Enrollment==null)Save(state=state with {Enrollment=DeploymentTree.Enroll(Root,identity)});
             var tree=ModelDeployment.Install(Root,state.Enrollment!,authority,inputs.Payload,inputs.Signature,cached,[],Inputs.Read(inputs.Graph(true)),Inputs.Read(inputs.Graph(false)),diagnostics);
             if(state.Tree!=null && state.Tree!=tree)throw new IOException("Deployment receipt changed during repair.");
-            Save(state=state with {Tree=tree});Configure(config);
-            Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
+            Save(state=state with {Tree=tree});
+            Console.WriteLine("Provisioning the default Qwen 27B model (about 16 GB); existing model catalogs are preserved.");
+            await QwenProvisioner.EnsureAsync(Root,CancellationToken.None);
+            Configure(config);
+            Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view and pinned Qwen 27B. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
         }
         if(state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("Incomplete installation; run repair.");
         RequireStockLaunchPolicy(inputs.Profile.Version);

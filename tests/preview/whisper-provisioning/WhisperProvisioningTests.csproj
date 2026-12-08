@@ -9,5 +9,8 @@
     <Compile Include="../../../src/Preview/WhisperProvisioner.cs" Link="WhisperProvisioner.cs" />
     <Compile Include="../../../src/Preview/WhisperProvisioningManifest.cs" Link="WhisperProvisioningManifest.cs" />
     <Compile Include="../../../src/Preview/WhisperModelSelection.cs" Link="WhisperModelSelection.cs" />
+    <Compile Include="../../../src/Preview/QwenModelCatalog.cs" Link="QwenModelCatalog.cs" />
+    <Compile Include="../../../src/Preview/QwenProvisioner.cs" Link="QwenProvisioner.cs" />
+    <Compile Include="../../../src/Preview/QwenProvisioningManifest.cs" Link="QwenProvisioningManifest.cs" />
   </ItemGroup>
 </Project>

@@ -9,14 +9,19 @@ if (args.Length == 0)
     return 0;
 }
 
-if (args.Length != 2 || args[0] != "--live" || !Path.IsPathFullyQualified(args[1]))
+if (args.Length != 2 || args[0] is not ("--live" or "--live-qwen") || !Path.IsPathFullyQualified(args[1]))
 {
-    Console.Error.WriteLine("Usage: WhisperProvisioningTests [--live <absolute-root>]");
+    Console.Error.WriteLine("Usage: WhisperProvisioningTests [--live|--live-qwen <absolute-root>]");
     return 2;
 }
 
-await WhisperProvisioner.EnsureAsync(args[1], default);
-string graphPath = Path.Combine(args[1], "ovms-models", "whisper-large-v3-int4-ov", "graph.pbtxt");
+if (args[0] == "--live-qwen")
+{
+    await QwenProvisioner.EnsureAsync(args[1], default);
+    await QwenProvisioner.VerifyAsync(args[1], default);
+}
+else await WhisperProvisioner.EnsureAsync(args[1], default);
+string graphPath = Path.Combine(args[1], "ovms-models", args[0] == "--live-qwen" ? QwenModelCatalog.LargeAlias : "whisper-large-v3-int4-ov", "graph.pbtxt");
 using (var graph = File.OpenRead(graphPath))
     Console.WriteLine("GRAPH_SHA256 " + Convert.ToHexString(SHA256.HashData(graph)));
 Console.WriteLine("PASS live " + args[1]);
@@ -26,11 +31,11 @@ internal static class Tests
 {
     private const string Alias = "whisper-large-v3-int4-ov";
     private static readonly byte[] Data = Encoding.UTF8.GetBytes("verified model");
-    private static readonly WhisperProvisioningManifest.Member[] Members = [new("model.bin", Data.Length, Convert.ToHexString(SHA256.HashData(Data)))];
+    private static readonly PinnedModelMember[] Members = [new("model.bin", Data.Length, Convert.ToHexString(SHA256.HashData(Data)))];
 
     internal static async Task RunAsync()
     {
-        foreach (var test in new Func<string, Task>[] { InstallAndReuse, ExistingGraphGeneration, ExistingConfig, TamperedSnapshot, TamperedGraph, InvalidConfig, WrongConfigPath, BadRedirect, BadDownload, Retry, Cancelled, FailedGraph })
+        foreach (var test in new Func<string, Task>[] { InstallAndReuse, ExistingGraphGeneration, ExistingConfig, TamperedSnapshot, TamperedGraph, InvalidConfig, WrongConfigPath, BadRedirect, BadDownload, Retry, StalledDownload, Cancelled, FailedGraph, QwenInstallAndReuse, QwenTamperedSnapshot, QwenConflictPreserved, QwenBadGraph })
         {
             string root = Path.Combine(Path.GetTempPath(), "whisper-provisioning-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -44,6 +49,10 @@ internal static class Tests
 
     private static string Model(string root) => Path.Combine(root, "ovms-models", Alias);
     private static string Config(string root) => Path.Combine(root, "ovms-models", "whisper.json");
+    private static string QwenModel(string root) => Path.Combine(root, "ovms-models", QwenModelCatalog.LargeAlias);
+    private static string QwenGraphHash => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("graph")));
+    private static QwenProvisioner.Dependencies QwenSetup(FakeHttp http, Func<string, string, CancellationToken, Task>? graph = null) =>
+        new(http, graph ?? ((_, directory, token) => File.WriteAllTextAsync(Path.Combine(directory, "graph.pbtxt"), "graph", token)), Members, QwenGraphHash);
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     private static async Task Fails(Func<Task> action)
     {
@@ -67,6 +76,44 @@ internal static class Tests
         await WhisperProvisioner.EnsureAsync(root, default, dependencies);
         Check(http.Count == 2 && graphs == 1 && File.ReadAllText(Config(root)) == config, "Reuse changed existing data or repeated work.");
         Check(!Directory.EnumerateDirectories(Path.Combine(root, "ovms-models"), ".whisper-stage-*").Any(), "Staging directory leaked.");
+    }
+
+    private static async Task QwenInstallAndReuse(string root)
+    {
+        var http = new FakeHttp(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Data) });
+        var dependencies = QwenSetup(http);
+        await QwenProvisioner.EnsureAsync(root, default, dependencies);
+        await QwenProvisioner.VerifyAsync(root, default, Members, QwenGraphHash);
+        Check(File.ReadAllBytes(Path.Combine(QwenModel(root), "model.bin")).SequenceEqual(Data), "Qwen model bytes differ.");
+        string catalog = File.ReadAllText(Path.Combine(root, "ovms-models", "llm.json"));
+        await QwenProvisioner.EnsureAsync(root, default, dependencies);
+        Check(http.Count == 1 && File.ReadAllText(Path.Combine(root, "ovms-models", "llm.json")) == catalog, "Qwen reuse changed data or downloaded again.");
+    }
+
+    private static async Task QwenTamperedSnapshot(string root)
+    {
+        Directory.CreateDirectory(QwenModel(root));
+        string file = Path.Combine(QwenModel(root), "model.bin");
+        File.WriteAllText(file, "modified");
+        await Fails(() => QwenProvisioner.EnsureAsync(root, default, QwenSetup(new FakeHttp(_ => throw new Exception("Unexpected network request.")))));
+        Check(File.ReadAllText(file) == "modified", "Changed Qwen model was overwritten.");
+    }
+
+    private static async Task QwenConflictPreserved(string root)
+    {
+        string models = Path.Combine(root, "ovms-models");
+        Directory.CreateDirectory(models);
+        string catalog = Path.Combine(models, "llm.json");
+        File.WriteAllText(catalog, "{}");
+        await Fails(() => QwenProvisioner.EnsureAsync(root, default, QwenSetup(new FakeHttp(_ => throw new Exception("Unexpected network request.")))));
+        Check(File.ReadAllText(catalog) == "{}" && !Directory.Exists(QwenModel(root)), "Existing catalog was changed.");
+    }
+
+    private static async Task QwenBadGraph(string root)
+    {
+        var http = new FakeHttp(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Data) });
+        await Fails(() => QwenProvisioner.EnsureAsync(root, default, QwenSetup(http, (_, directory, token) => File.WriteAllTextAsync(Path.Combine(directory, "graph.pbtxt"), "wrong", token))));
+        Check(!Directory.Exists(QwenModel(root)) && !File.Exists(Path.Combine(root, "ovms-models", "llm.json")), "Invalid Qwen graph was published.");
     }
 
     private static async Task ExistingGraphGeneration(string root)
@@ -159,6 +206,14 @@ internal static class Tests
         Check(requests == 2 && File.Exists(Config(root)), "A transient failure did not recover.");
     }
 
+    private static async Task StalledDownload(string root)
+    {
+        using var handler = new StallOnceHttp();
+        using var client = new HttpClient(handler);
+        await WhisperProvisioner.DownloadAsync(client, root, Alias, "revision", Members[0], default, TimeSpan.FromSeconds(5), idleTimeout: TimeSpan.FromMilliseconds(50));
+        Check(handler.Count == 2 && File.ReadAllBytes(Path.Combine(root, "model.bin")).SequenceEqual(Data), "A stalled download did not retry successfully.");
+    }
+
     private static async Task FailedGraph(string root)
     {
         var http = new FakeHttp(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Data) });
@@ -175,6 +230,17 @@ internal static class Tests
             cancellationToken.ThrowIfCancellationRequested();
             Count++;
             return Task.FromResult(respond(request));
+        }
+    }
+
+    private sealed class StallOnceHttp : HttpMessageHandler
+    {
+        internal int Count { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Count++;
+            if (Count == 1) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Data) };
         }
     }
 }
