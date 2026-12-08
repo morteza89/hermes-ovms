@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using HermesOvms.Configuration;
+using HermesOvms.HermesBootstrap;
 
 namespace HermesOvms.Setup;
 
@@ -15,12 +16,22 @@ internal sealed class WindowsHermesDetector : IHermesDetector
         try
         {
             var found = HermesInstallation.Detect(profile, scratch.CreateSubdirectory("home").FullName);
-            return new(HermesState.Found, $"Hermes Agent v{profile.CliVersion} found; launcher SHA-256 matches the pin.",
-                [$"Package {profile.PackageFullName}", "Launcher: " + SetupDiagnosticSanitizer.DescribePath(found.Cli)]);
+            return new(HermesState.Found, $"Hermes Agent v{found.MatchedPackage!.CliVersion} found; launcher SHA-256 matches the pin.",
+                [$"Package {found.MatchedPackage.PackageFullName}", "Launcher: " + SetupDiagnosticSanitizer.DescribePath(found.Cli)]);
         }
-        catch (InvalidOperationException error) when (error.Message.StartsWith("Qualified MSIX not available", StringComparison.Ordinal))
+        catch (HermesPackageUnavailableException error)
         {
-            return HermesDetection.NotInstalled("Qualified Hermes Desktop package is not installed for this user.");
+            try
+            {
+                var packages = new Win32PackageRegistry().FindByFamilyAsync(profile.PackageFamily, CancellationToken.None).GetAwaiter().GetResult();
+                if (packages.Count == 0) return HermesDetection.NotInstalled(error.Message);
+                var versions = string.Join(", ", packages.Select(package => package.Version).Distinct());
+                return new(HermesState.Unqualified, $"Hermes is installed ({versions}), but this preview does not support that package. No reinstall or downgrade was attempted.", [error.Message]);
+            }
+            catch (BootstrapException)
+            {
+                return new(HermesState.Unqualified, "Unable to verify the current user's Hermes registration. No installation was attempted.", []);
+            }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {

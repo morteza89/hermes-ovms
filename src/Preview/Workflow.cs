@@ -176,17 +176,6 @@ internal static class Workflow
         var dir=Path.Combine(Root,"ovms-deployment-v1");
         if(command=="chat-whisper")
         {
-            if(whisperAlias==WhisperModelSelection.Int4Alias)
-            {
-                Console.WriteLine("Verifying the optional Whisper large-v3 INT4 model.");
-                await WhisperProvisioner.EnsureAsync(Root,CancellationToken.None);
-            }
-            var selection=WhisperModelSelection.Resolve(Root,whisperAlias!);
-            using var whisperConfig=WhisperModelSelection.PrepareRuntimeConfig(Root,selection);
-            var budget=ProvisioningResources.Measure(Root);
-            if(Math.Min(budget.AvailableBytes,budget.CommitBytes)<(10L<<30))throw new IOException("Insufficient model startup headroom.");
-            var executable=Path.Combine(dir,"ovms","ovms.exe");
-            var whisperService=new ServiceDefinition(1,ServiceKind.Whisper,executable,whisperConfig.Path,new Uri(inputs.Integration.BaseUrl).Port+2,new Uri(inputs.Integration.BaseUrl).Port+3,selection.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
             var selectedHome=Home;
             var forwarded=chatArguments??[];
             if(forwarded is ["--isolated-home",var alternateHome,..var remaining])
@@ -198,6 +187,17 @@ internal static class Workflow
             }
             if(forwarded.Any(argument=>argument is "--profile" or "-p" || argument.StartsWith("--profile=",StringComparison.Ordinal)))throw new ArgumentException("Profile overrides are not supported for enrolled Hermes.");
             var hermes=HermesInstallation.Detect(inputs.Integration,selectedHome);
+            if(whisperAlias==WhisperModelSelection.Int4Alias)
+            {
+                Console.WriteLine("Verifying the optional Whisper large-v3 INT4 model.");
+                await WhisperProvisioner.EnsureAsync(Root,CancellationToken.None);
+            }
+            var selection=WhisperModelSelection.Resolve(Root,whisperAlias!);
+            using var whisperConfig=WhisperModelSelection.PrepareRuntimeConfig(Root,selection);
+            var budget=ProvisioningResources.Measure(Root);
+            if(Math.Min(budget.AvailableBytes,budget.CommitBytes)<(10L<<30))throw new IOException("Insufficient model startup headroom.");
+            var executable=Path.Combine(dir,"ovms","ovms.exe");
+            var whisperService=new ServiceDefinition(1,ServiceKind.Whisper,executable,whisperConfig.Path,new Uri(inputs.Integration.BaseUrl).Port+2,new Uri(inputs.Integration.BaseUrl).Port+3,selection.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
             var package=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(hermes.Cli)!,".."));
             var workers=Directory.EnumerateDirectories(Path.Combine(package,"tools"),"python-*").Select(path=>Path.Combine(path,"python.exe")).Where(File.Exists).ToArray();
             if(workers.Length!=1)throw new IOException("Cannot identify the packaged Hermes Python worker.");

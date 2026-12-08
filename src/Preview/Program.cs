@@ -50,7 +50,7 @@ try
     {
         inputs.Authority(scratch.FullName).Accept(inputs.Payload,inputs.Signature);
         var detected=HermesInstallation.Detect(inputs.Integration,scratch.CreateSubdirectory("home").FullName);
-        Console.WriteLine($"Stock Hermes {inputs.Integration.CliVersion}: {detected.Cli}");
+        Console.WriteLine($"Stock Hermes {detected.MatchedPackage!.CliVersion}: {detected.Cli}");
     }
     finally {scratch.Delete(true);}
     var memoryReady=resources.AvailableBytes>=inputs.Profile.MinimumAvailableBytes && resources.CommitBytes>=inputs.Profile.MinimumCommitBytes;
@@ -145,7 +145,7 @@ internal sealed class Inputs
         Signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read(Asset("experiments/4B/release.cms.b64"))));
         Gpu=Read(Asset(Profile.Version==1?"experiments/4B/gpu-development.json":"config/capability-v2.json"),Profile.GpuPolicySha256);
         IntegrationBytes=Read(Asset("config/integration-v1.json"),Profile.IntegrationProfileSha256);
-        Integration=JsonSerializer.Deserialize<IntegrationProfile>(IntegrationBytes)!;
+        Integration=JsonSerializer.Deserialize<IntegrationProfile>(IntegrationBytes)!.ForDeveloperDemo();
     }
     internal static byte[] Read(string path,string? digest=null)
     {

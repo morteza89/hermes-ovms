@@ -6,6 +6,21 @@ var profile=IntegrationProfile.Load("config/integration-v1.json");var assets=Pat
 void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);}
 void Denied(Action operation,string label){try{operation();}catch(IOException){Check(true,label);return;}throw new Exception(label);}
 void Apply(ConfigurationManager manager,IntegrationAction action)=>manager.Apply(manager.Preview(action));
+if(args is ["--check-hermes-1-package"])
+{
+    var scratch=Directory.CreateTempSubdirectory("ovms-hermes1-detect-");
+    try
+    {
+        var pin=new HermesPackagePin("NousResearch.HermesBundled_2026.8192.2543.0_x64__e60prshbsznhj","1.0.0","90630CBFFB2D20F428E459CBDE745EFFBC2AFC067141E896C5935D3535CA805E");
+        var candidate=profile with {AdditionalHermesPackages=[pin]};
+        var found=HermesInstallation.Detect(candidate,scratch.FullName);
+        Check(found.MatchedPackage==pin && found.Home==scratch.FullName,"Hermes 1.0.0 candidate package, launcher hash, CLI version and isolated config");
+        try { HermesInstallation.Detect(candidate with {AdditionalHermesPackages=[pin with {CliSha256=new string('0',64)}]},scratch.FullName); throw new Exception("Unexpected launcher accepted"); }
+        catch(InvalidDataException error) when(error.Message=="Unqualified launcher.") { Check(true,"altered candidate launcher pin refused"); }
+    }
+    finally {scratch.Delete(true);}
+    return;
+}
 if(args is ["--isolated",var operation])
 {
     var home=Path.GetFullPath("experiments/2C.1/obj/home-01");var detected=HermesInstallation.Detect(profile,home);var manager=new ConfigurationManager(detected,profile,assets);
