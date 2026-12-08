@@ -2,7 +2,18 @@
 
 ## Install
 
-On Windows x64, install Git and the [.NET 10.0.404 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). An Intel GPU, internet access and about 39 GiB of free disk space are required. The 27B model needs substantial available memory.
+Windows x64, an Intel GPU, internet access and about 39 GiB of free disk space are required. The 27B model needs substantial available memory and is not qualified on every GPU.
+
+### Download the installer
+
+1. Download `HermesOvms-Windows-x64.zip` from the [Windows preview release](https://github.com/morteza89/hermes-ovms/releases/tag/preview-0041f81).
+2. Extract the entire ZIP, then double-click `HermesOvms.Setup.exe` in the extracted folder. Keep the other files alongside it.
+
+Git and .NET are not needed for this option.
+
+### Build from source
+
+Install Git and the [.NET 10.0.404 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then run:
 
 ```powershell
 git clone --branch whisper-enabled https://github.com/morteza89/hermes-ovms.git
