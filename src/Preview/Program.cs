@@ -5,8 +5,8 @@ using HermesOvms.Configuration;
 using HermesOvms.Installer;
 
 var command=args.FirstOrDefault();
-if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
-{ Console.WriteLine("Developer preview: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
+if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall" or "provision-whisper", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"] and not ["chat-whisper", "--developer-preview", "--approve-launch", _, ..])
+{ Console.WriteLine("Developer preview: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | provision-whisper --developer-preview | run-llm/run-whisper --developer-preview --approve-launch | chat-whisper --developer-preview --approve-launch <whisper-alias> [Hermes chat arguments]"); return args.Length==0 ? 0 : 2; }
 try
 {
     using var token=WindowsIdentity.GetCurrent();
@@ -36,7 +36,7 @@ try
     }
     if(command=="self-test"){Workflow.CheckSession(inputs);await SourceChecks.Run(inputs);return 0;}
     if(command=="verify-inputs"){await inputs.VerifyInputs();return 0;}
-    if(command!="plan"){await Workflow.Execute(command!,inputs);return 0;}
+    if(command!="plan"){await Workflow.Execute(command!,inputs,command=="chat-whisper"?args[3]:null,command=="chat-whisper"?args[4..]:null,args is ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"]);return 0;}
     var inventory=new Snapshot(new WindowsInventory().Read());
     foreach(var adapter in inventory.Read().Adapters)Console.WriteLine($"Adapter {adapter.HardwareId} driver {adapter.DriverVersion}");
     var gpu=ProvisioningAdmission.Inspect(inputs.Profile,inventory,inputs.Gpu);

@@ -1,0 +1,3 @@
+name: ovms-stt-probe
+version: 0.1.0
+description: Isolated recorded-file Whisper integration diagnostic.

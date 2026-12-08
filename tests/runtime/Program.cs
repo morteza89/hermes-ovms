@@ -34,6 +34,22 @@ internal static class Fixture
         if (args is ["--manager-crash-window", var windowConfig, var windowRest, var windowGrpc, var windowAlias, var windowReady])
             return await CrashWindowHost(windowConfig, int.Parse(windowRest), int.Parse(windowGrpc), windowAlias, windowReady);
         if (args is ["--inherit-probe", var probeName, var probeValue]) { Console.Write(Inherited(probeName, probeValue)); return 0; }
+        if (args is ["--audio-device-enrollment-probe", var audioHome, var audioCli, var audioWorker]) return await Cases.AudioDeviceProbe(audioHome, audioCli, audioWorker);
+        if (args is ["--console-enrollment-host", var consoleMode]) return await Cases.ConsoleEnrollmentHost(consoleMode);
+        if (args is ["--console-enrollment-worker", var eventName, var eventValue])
+        {
+            var consoleHome = Environment.GetEnvironmentVariable("HERMES_HOME")!;
+            var processes = new uint[256];
+            uint count = GetConsoleProcessList(processes, (uint)processes.Length);
+            var output = JsonSerializer.Serialize(new { processes = processes.Take((int)Math.Min(count, (uint)processes.Length)),
+                inputConsole = GetConsoleMode(GetStdHandle(-10), out _), outputConsole = GetConsoleMode(GetStdHandle(-11), out _),
+                errorConsole = GetConsoleMode(GetStdHandle(-12), out _),
+                wroteConsole = WriteConsoleW(GetStdHandle(-11), "console probe", 13, out uint written, IntPtr.Zero) && written == 13,
+                inherited = Inherited(eventName, eventValue) });
+            File.WriteAllText(Path.Combine(consoleHome, "console-result.tmp"), output);
+            File.Move(Path.Combine(consoleHome, "console-result.tmp"), Path.Combine(consoleHome, "console-result"));
+            await Task.Delay(Timeout.Infinite); return 0;
+        }
         if (args is ["--enrolled-worker"]) return await EnrolledWorker.Run();
         if (args is ["--llm-worker"]) return await LlmWorker.Run();
         if (args.Length != 10 || args[0] != "--config_path" || args[2] != "--rest_bind_address" || args[3] != "127.0.0.1" ||
@@ -98,6 +114,11 @@ internal static class Fixture
     }
 
     [DllImport("kernelbase")] private static extern bool CompareObjectHandles(IntPtr first, IntPtr second);
+    [DllImport("kernel32", SetLastError = true)] private static extern uint GetConsoleProcessList([Out] uint[] processes, uint length);
+    [DllImport("kernel32", SetLastError = true)] private static extern IntPtr GetStdHandle(int standardHandle);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WriteConsoleW(IntPtr handle, string text, uint length, out uint written, IntPtr reserved);
 
     // True only if the parent's handle value names the same kernel object in this process, i.e. it was inherited.
     private static bool Inherited(string name, string value)
@@ -368,6 +389,21 @@ internal static class Cases
     private static readonly RuntimeLog log = new();
     private static int sequence;
     private static readonly CancellationToken none = CancellationToken.None;
+    internal static async Task<int> AudioDeviceProbe(string home, string cli, string workerImage)
+    {
+        string graph = Path.Combine(home, "fixture.json");
+        File.WriteAllText(graph, "{}");
+        var definition = new ServiceDefinition(1, ServiceKind.Whisper, Environment.ProcessPath!, graph, Port(), Port(), "fixture", "GPU", TimeSpan.FromSeconds(4), TimeSpan.FromMilliseconds(500), 0, TimeSpan.FromMilliseconds(100), "audio-probe");
+        await using var manager = new ServiceSupervisor(definition, new ExactApproval(definition), log);
+        var result = Path.Combine(home, "devices.json");
+        var launch = new WorkerLaunch(cli, ["ovms-audio-devices-probe", "--result", result, "--require-enrollment"], workerImage, home, fixturePin, TimeSpan.FromSeconds(30)) { InteractiveConsole = true };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using (var enrollment = await WorkerEnrollment.StartAsync(manager, launch, timeout.Token))
+            await enrollment.Completion.WaitAsync(timeout.Token);
+        if (!File.Exists(result)) throw new IOException("Hermes did not report audio devices.");
+        Console.WriteLine(File.ReadAllText(result));
+        return 0;
+    }
     private static void Check(bool success) { if (!success) throw new InvalidOperationException("Assertion failed."); }
     private static int Port()
     {
@@ -613,6 +649,72 @@ internal static class Cases
             Check(await ForeignDenied(enrollment.Instance) && !enrollment.Completion.IsCompleted);
         }
         using (launcher) using (worker) Check(launcher.HasExited && worker.HasExited && !File.Exists(record) && manager.Current != null);
+    }
+    [DllImport("kernel32", SetLastError = true)] private static extern bool AllocConsole();
+    [DllImport("kernel32", SetLastError = true)] private static extern bool FreeConsole();
+    [DllImport("kernel32", SetLastError = true)] private static extern uint GetConsoleProcessList([Out] uint[] processes, uint length);
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool SetStdHandle(int standardHandle, SafeFileHandle handle);
+    internal static async Task<int> ConsoleEnrollmentHost(string mode)
+    {
+        bool attached = mode != "headless";
+        Directory.CreateDirectory(root);
+        try
+        {
+            Check(Console.IsInputRedirected && Console.IsOutputRedirected);
+            Check(FreeConsole());
+            Check(GetConsoleProcessList(new uint[256], 256) == 0);
+            if (attached) Check(AllocConsole());
+            using var input = mode == "attached" ? CreateFileW("CONIN$", 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero) : null;
+            using var output = mode == "attached" ? CreateFileW("CONOUT$", 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero) : null;
+            if (mode == "attached") Check(!input!.IsInvalid && !output!.IsInvalid && SetStdHandle(-10, input) && SetStdHandle(-11, output));
+            var config = Definition(); await using var manager = Manager(config);
+            var name = @"Local\hermes-enrollment-inherit-" + Guid.NewGuid().ToString("N");
+            using var marker = new EventWaitHandle(false, EventResetMode.ManualReset, name);
+            Check(SetHandleInformation(marker.SafeWaitHandle, 1, 1));
+            var value = marker.SafeWaitHandle.DangerousGetHandle().ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (bool interactive in new[] { false, true })
+            {
+                var home = Home(); var result = Path.Combine(home, "console-result");
+                var launch = Launch(home, Environment.ProcessPath!, "--console-enrollment-worker", name, value);
+                Check(!launch.InteractiveConsole);
+                Process launcher, worker;
+                await using (var enrollment = await WorkerEnrollment.StartAsync(manager, launch with { InteractiveConsole = interactive }, none))
+                {
+                    launcher = Process.GetProcessById(enrollment.LauncherId);
+                    worker = Process.GetProcessById(enrollment.WorkerId);
+                    await Until(() => File.Exists(result));
+                    using var observed = JsonDocument.Parse(File.ReadAllBytes(result));
+                    var data = observed.RootElement;
+                    bool sharesConsole = data.GetProperty("processes").EnumerateArray().Any(pid => pid.GetUInt32() == Environment.ProcessId);
+                    Check(sharesConsole == (attached && interactive) && !data.GetProperty("inherited").GetBoolean());
+                    if (attached && interactive && (!data.GetProperty("inputConsole").GetBoolean() || !data.GetProperty("outputConsole").GetBoolean() ||
+                        !data.GetProperty("errorConsole").GetBoolean() || !data.GetProperty("wroteConsole").GetBoolean()))
+                        throw new InvalidOperationException("Console handles: " + data.GetRawText());
+                    Check(File.Exists(Path.Combine(home, WorkerEnrollment.RecordName)) && !enrollment.Completion.IsCompleted);
+                }
+                using (launcher) using (worker) Check(launcher.HasExited && worker.HasExited && !File.Exists(Path.Combine(home, WorkerEnrollment.RecordName)));
+            }
+            return 0;
+        }
+        finally { if (attached) FreeConsole(); Directory.Delete(root, true); }
+    }
+    private static async Task EnrollmentConsoleModes()
+    {
+        foreach (var mode in new[] { "attached", "attached-redirected", "headless" })
+        {
+            Process? host = null;
+            try
+            {
+                host = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--console-enrollment-host " + mode)
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+                var output = host.StandardOutput.ReadToEndAsync(); var error = host.StandardError.ReadToEndAsync();
+                await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(35));
+                if (host.ExitCode != 0) throw new InvalidOperationException($"Console enrollment {mode} failed: {await output} {await error}");
+            }
+            finally { await Reap(host); }
+        }
     }
     private static async Task EnrolledWorkerEnvironment()
     {
@@ -986,7 +1088,7 @@ internal static class Cases
         try
         {
             foreach (var test in new Func<Task>[] { ExplicitLaunchEnvironment, IdleWorkerRevocation, ReadyAndStop, Deadline, EarlyExits, Cancel, Collision, Independent, SubstitutedListener, Policy, SequentialProvisioning,
-                EnrollmentPrerequisites, EnrolledWorkerLifetime, EnrolledWorkerEnvironment, WorkerExitRevokes,
+                EnrollmentPrerequisites, EnrolledWorkerLifetime, EnrollmentConsoleModes, EnrolledWorkerEnvironment, WorkerExitRevokes,
                 LlmKindBinding, LlmEnrolledWorker, LlmStaleGeneration, LlmWorkerExitRevokes, WhisperRejectsLlmFrames,
                 LaunchFailureCleanup, RestartGenerationUnaffected, ManagerCrashReapsDescendants,
                 HandleInheritanceRestricted, SimultaneousLaunchEof, JobMembershipAtCreation, CleanupFaultsStillCloseJob, CrashBeforeResumeReapsChild })

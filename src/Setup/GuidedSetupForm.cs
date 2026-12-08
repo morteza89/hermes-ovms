@@ -1,4 +1,6 @@
 using System.Drawing;
+using System.Diagnostics;
+using System.Text.Json;
 
 namespace HermesOvms.Setup;
 
@@ -21,6 +23,9 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
     private readonly Button _run = new();
     private readonly Button _cancel = new();
     private readonly Button _advanced = new();
+    private readonly Button _launch = new();
+    private readonly Button _installWhisper = new();
+    private readonly ComboBox _whisperModel = new();
     private readonly Label _headline = new();
     private readonly RichTextBox _logBox = new();
     private readonly ProgressBar _progress = new();
@@ -29,6 +34,11 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
     private int _pendingCharacters;
     private bool _closeAfterRun;
     private bool _blockedByUnconfirmedShutdown;
+    private bool _canOfferWhisper;
+    private bool _provisioningWhisper;
+
+    internal const string TurboAlias = "whisper-large-v3-turbo-fp16-ov";
+    internal const string Int4Alias = "whisper-large-v3-int4-ov";
 
     internal GuidedSetupForm(Func<IUserConsent, GuidedSetupEngine> engineFactory)
     {
@@ -48,8 +58,8 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
 
     private void BuildLayout()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(12) };
-        for (var row = 0; row < 7; row++) root.RowStyles.Add(row == 5 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Padding = new Padding(12) };
+        for (var row = 0; row < 8; row++) root.RowStyles.Add(row == 6 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
 
         root.Controls.Add(new Label { Text = Banner, AutoSize = true, MaximumSize = new Size(900, 0), ForeColor = Color.DarkRed, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 0, 0, 6) }, 0, 0);
 
@@ -104,20 +114,42 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
         buttons.Controls.AddRange([_run, _cancel, _advanced]);
         root.Controls.Add(buttons, 0, 4);
 
+        var launchRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
+        launchRow.Controls.Add(new Label { Text = "Whisper model", AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+        _whisperModel.DropDownStyle = ComboBoxStyle.DropDownList;
+        _whisperModel.Width = 270;
+        _whisperModel.Items.Add(TurboAlias);
+        _whisperModel.SelectedIndex = 0;
+        _whisperModel.DropDown += (_, _) => RefreshWhisperModels();
+        _launch.Text = "Launch Hermes";
+        _launch.AutoSize = true;
+        _launch.Enabled = false;
+        _launch.Click += (_, _) => LaunchHermes();
+        _installWhisper.Text = "Install Whisper INT4";
+        _installWhisper.AutoSize = true;
+        _installWhisper.Enabled = false;
+        _installWhisper.Click += async (_, _) => await InstallWhisperAsync();
+        launchRow.Controls.Add(_whisperModel);
+        launchRow.Controls.Add(_installWhisper);
+        launchRow.Controls.Add(_launch);
+        root.Controls.Add(launchRow, 0, 5);
+
         _logBox.Dock = DockStyle.Fill;
         _logBox.ReadOnly = true;
         _logBox.WordWrap = false;
         _logBox.Font = new Font("Consolas", 9.5f);
-        root.Controls.Add(_logBox, 0, 5);
+        root.Controls.Add(_logBox, 0, 6);
 
         _progress.Dock = DockStyle.Top;
-        root.Controls.Add(_progress, 0, 6);
+        root.Controls.Add(_progress, 0, 7);
         Controls.Add(root);
     }
 
     private async Task StartAsync()
     {
-        if (_cancellation is not null || _blockedByUnconfirmedShutdown) return;
+        if (_cancellation is not null || _provisioningWhisper || _blockedByUnconfirmedShutdown) return;
+        _canOfferWhisper = false;
+        _launch.Enabled = false;
         foreach (ListViewItem item in _steps.Items) Update(item, "Pending", "", Color.Gray);
         if (_previewPath is null)
         {
@@ -139,7 +171,10 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
             var report = await Task.Run(() => _engine.RunAsync(options, steps, logProgress, token));
             FlushLog();
             _blockedByUnconfirmedShutdown = report.ShutdownUnconfirmed;
-            SetHeadline(report.Headline, report.Succeeded);
+            _canOfferWhisper = CanOfferWhisper(report);
+            RefreshWhisperModels();
+            SetHeadline(_canOfferWhisper && !report.Succeeded ? "Installation verified. Readiness checks are incomplete; see results above." : report.Headline,
+                report.Succeeded ? true : _canOfferWhisper ? null : false);
             if (report.Succeeded) Enqueue("Isolated HERMES_HOME: " + SetupDiagnosticSanitizer.DescribePath(report.IsolatedHome));
         }
         catch (Exception error)
@@ -191,12 +226,148 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
     private void SetBusy(bool busy)
     {
         _run.Enabled = !busy && !_blockedByUnconfirmedShutdown;
-        _cancel.Enabled = busy;
+        _launch.Enabled = !busy && _canOfferWhisper && !_blockedByUnconfirmedShutdown;
+        _installWhisper.Enabled = !busy && _canOfferWhisper && !_blockedByUnconfirmedShutdown;
+        _whisperModel.Enabled = !busy;
+        _cancel.Enabled = busy && !_provisioningWhisper;
         _advanced.Enabled = !busy;
         _selectImport.Enabled = !busy;
         _clearImport.Enabled = !busy;
         _importBox.ReadOnly = busy;
         _progress.Style = busy ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
+    }
+
+    internal static bool CanOfferWhisper(GuidedSetupReport report) =>
+        !report.ShutdownUnconfirmed &&
+        new[] { SetupStep.PreviewBundle, SetupStep.PinnedLock, SetupStep.Hermes, SetupStep.Hardware, SetupStep.Staging, SetupStep.IsolatedHome, SetupStep.StockProfiles }
+            .All(step => report.Steps.Any(result => result.Step == step && result.Status == StepStatus.Passed));
+
+    private void RefreshWhisperModels()
+    {
+        var selected = _whisperModel.SelectedItem as string;
+        _whisperModel.Items.Clear();
+        _whisperModel.Items.AddRange(AvailableWhisperModels(PreviewLayout.Default.Root));
+        _whisperModel.SelectedItem = selected is not null && _whisperModel.Items.Contains(selected) ? selected : TurboAlias;
+    }
+
+    internal static string[] AvailableWhisperModels(string root)
+    {
+        try
+        {
+            using var stream = File.OpenRead(Path.Combine(root, "ovms-models", "whisper.json"));
+            using var document = JsonDocument.Parse(stream);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return [TurboAlias];
+            foreach (var listName in new[] { "model_config_list", "mediapipe_config_list" })
+            {
+                if (!document.RootElement.TryGetProperty(listName, out var list) || list.ValueKind != JsonValueKind.Array) continue;
+                foreach (var item in list.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var config = item;
+                    if (listName == "model_config_list" && (!item.TryGetProperty("config", out config) || config.ValueKind != JsonValueKind.Object)) continue;
+                    if (config.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() == Int4Alias)
+                        return [TurboAlias, Int4Alias];
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        {
+        }
+        return [TurboAlias];
+    }
+
+    internal static string[] BuildLaunchArguments(string alias)
+    {
+        if (alias != TurboAlias && alias != Int4Alias) throw new ArgumentException("Unknown Whisper model alias.", nameof(alias));
+        return ["chat-whisper", "--developer-preview", "--approve-launch", alias, "--provider", "intel-ovms-local"];
+    }
+
+    internal static string[] BuildWhisperProvisionArguments() => ["provision-whisper", "--developer-preview"];
+
+    private async Task InstallWhisperAsync()
+    {
+        if (!_canOfferWhisper || _blockedByUnconfirmedShutdown || _cancellation is not null || _provisioningWhisper || _previewPath is null) return;
+        var answer = MessageBox.Show(this,
+            "Download or verify Whisper INT4 from Hugging Face? The download is approximately 0.86 GB. This model is external to the verified deployment.",
+            "Install Whisper INT4", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes) return;
+
+        _provisioningWhisper = true;
+        SetBusy(true);
+        SetHeadline("Installing Whisper INT4...", null);
+        try
+        {
+            var start = new ProcessStartInfo(_previewPath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var argument in BuildWhisperProvisionArguments()) start.ArgumentList.Add(argument);
+            foreach (var (name, value) in SetupCoordinator.BuildEnvironment(null))
+            {
+                if (value is null) start.Environment.Remove(name);
+                else start.Environment[name] = value;
+            }
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Preview process did not start.");
+            var progress = new LogProgress(this);
+            var stdout = new SanitizedLineBuffer(SetupDiagnosticSanitizer.CreateWithEnvironmentSecrets(start.Environment));
+            var stderr = new SanitizedLineBuffer(SetupDiagnosticSanitizer.CreateWithEnvironmentSecrets(start.Environment));
+            var outputTask = PreviewProcessRunner.ReadBoundedLinesAsync(process.StandardOutput, stdout, progress, "OUT", CancellationToken.None);
+            var errorTask = PreviewProcessRunner.ReadBoundedLinesAsync(process.StandardError, stderr, progress, "ERR", CancellationToken.None);
+            await process.WaitForExitAsync();
+            await Task.WhenAll(outputTask, errorTask);
+            if (IsDisposed || Disposing) return;
+            FlushLog();
+            if (process.ExitCode == 0)
+            {
+                RefreshWhisperModels();
+                SetHeadline("Whisper INT4 installation completed (exit code 0).", true);
+            }
+            else SetHeadline($"Whisper INT4 installation failed (exit code {process.ExitCode}). See log.", false);
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed && !Disposing)
+                SetHeadline(SetupDiagnosticSanitizer.CreateWithEnvironmentSecrets().Sanitize($"Whisper INT4 installation failed: {error.GetType().Name}: {error.Message}"), false);
+        }
+        finally
+        {
+            _provisioningWhisper = false;
+            if (!IsDisposed && !Disposing)
+            {
+                SetBusy(false);
+                if (_closeAfterRun) Close();
+            }
+        }
+    }
+
+    private void LaunchHermes()
+    {
+        if (!_canOfferWhisper || _blockedByUnconfirmedShutdown || _cancellation is not null || _provisioningWhisper || _previewPath is null || _whisperModel.SelectedItem is not string alias) return;
+        try
+        {
+            if (alias == Int4Alias && !AvailableWhisperModels(PreviewLayout.Default.Root).Contains(Int4Alias))
+            {
+                RefreshWhisperModels();
+                SetHeadline("Int4 is unavailable: its external configuration is missing or no longer contains the model.", false);
+                return;
+            }
+            var start = new ProcessStartInfo(_previewPath) { UseShellExecute = false, CreateNoWindow = false };
+            foreach (var argument in BuildLaunchArguments(alias)) start.ArgumentList.Add(argument);
+            foreach (var (name, value) in SetupCoordinator.BuildEnvironment(null))
+            {
+                if (value is null) start.Environment.Remove(name);
+                else start.Environment[name] = value;
+            }
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Preview process did not start.");
+            SetHeadline("Hermes launch started in a separate window.", true);
+        }
+        catch (Exception error)
+        {
+            SetHeadline($"Could not launch Hermes: {error.GetType().Name}: {error.Message}", false);
+        }
     }
 
     private void RequestCancel()
@@ -217,6 +388,13 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
+        if (_provisioningWhisper)
+        {
+            e.Cancel = true;
+            _closeAfterRun = true;
+            Enqueue("Window close requested; waiting for Whisper INT4 installation to finish.");
+            return;
+        }
         if (_cancellation is null) return;
         e.Cancel = true;
         _closeAfterRun = true;

@@ -8,6 +8,97 @@ namespace HermesOvms.Setup.Tests;
 public sealed class SetupCoordinatorTests
 {
     [Theory]
+    [InlineData(true, "run-llm")]
+    [InlineData(false, "run-whisper")]
+    public void ReadinessChecksUseTemporaryPorts(bool llm, string command)
+    {
+        Assert.Equal([command, "--developer-preview", "--approve-launch", "--ephemeral-ports"], GuidedSetupEngine.BuildReadinessArguments(llm));
+        Assert.True(GuidedSetupEngine.IsEphemeralReadinessEndpoint(new Uri("http://127.0.0.1:49152/v1")));
+        Assert.False(GuidedSetupEngine.IsEphemeralReadinessEndpoint(new Uri("http://example.com:49152/v1")));
+        Assert.False(GuidedSetupEngine.IsEphemeralReadinessEndpoint(new Uri("https://127.0.0.1:49152/v1")));
+    }
+    [Theory]
+    [InlineData((int)SetupStep.LlmReadiness, (int)StepStatus.Failed)]
+    [InlineData((int)SetupStep.LlmReadiness, (int)StepStatus.Skipped)]
+    [InlineData((int)SetupStep.WhisperReadiness, (int)StepStatus.Failed)]
+    [InlineData((int)SetupStep.WhisperReadiness, (int)StepStatus.Skipped)]
+    public void CanOfferWhisper_ReadinessIncomplete_AllowsOperationsWithoutClaimingSuccess(int stepValue, int statusValue)
+    {
+        var step = (SetupStep)stepValue;
+        var status = (StepStatus)statusValue;
+        var steps = Enum.GetValues<SetupStep>().Select(value => StepResult.Passed(value, "passed")).ToArray();
+        steps[(int)step] = new StepResult(step, status, "not ready", []);
+        var report = new GuidedSetupReport(steps, false, "home");
+
+        Assert.True(GuidedSetupForm.CanOfferWhisper(report));
+        Assert.False(report.Succeeded);
+        Assert.StartsWith("Setup incomplete", report.Headline);
+    }
+
+    [Theory]
+    [InlineData((int)SetupStep.PreviewBundle)]
+    [InlineData((int)SetupStep.PinnedLock)]
+    [InlineData((int)SetupStep.Hermes)]
+    [InlineData((int)SetupStep.Hardware)]
+    [InlineData((int)SetupStep.Staging)]
+    [InlineData((int)SetupStep.IsolatedHome)]
+    [InlineData((int)SetupStep.StockProfiles)]
+    public void CanOfferWhisper_RequiredStepFailedOrMissing_DeniesOperations(int stepValue)
+    {
+        var step = (SetupStep)stepValue;
+        var steps = Enum.GetValues<SetupStep>().Select(value => StepResult.Passed(value, "passed")).ToArray();
+        steps[(int)step] = StepResult.Failed(step, "failed or stock drift");
+
+        Assert.False(GuidedSetupForm.CanOfferWhisper(new GuidedSetupReport(steps, false, "home")));
+        Assert.False(GuidedSetupForm.CanOfferWhisper(new GuidedSetupReport(steps.Where(result => result.Step != step).ToArray(), false, "home")));
+    }
+
+    [Fact]
+    public void CanOfferWhisper_UnconfirmedShutdown_DeniesOperations()
+    {
+        var steps = Enum.GetValues<SetupStep>().Select(value => StepResult.Passed(value, "passed")).ToArray();
+
+        Assert.True(GuidedSetupForm.CanOfferWhisper(new GuidedSetupReport(steps, false, "home")));
+        Assert.False(GuidedSetupForm.CanOfferWhisper(new GuidedSetupReport(steps, true, "home")));
+    }
+
+    [Fact]
+    public void BuildWhisperProvisionArguments_UsesDeveloperPreviewContract()
+    {
+        Assert.Equal(["provision-whisper", "--developer-preview"], GuidedSetupForm.BuildWhisperProvisionArguments());
+    }
+
+    [Theory]
+    [InlineData(GuidedSetupForm.TurboAlias)]
+    [InlineData(GuidedSetupForm.Int4Alias)]
+    public void BuildLaunchArguments_UsesWhisperAliasAndLocalProvider(string alias)
+    {
+        Assert.Equal(["chat-whisper", "--developer-preview", "--approve-launch", alias, "--provider", "intel-ovms-local"], GuidedSetupForm.BuildLaunchArguments(alias));
+    }
+
+    [Fact]
+    public void BuildLaunchArguments_RejectsUnknownAlias()
+    {
+        Assert.Throws<ArgumentException>(() => GuidedSetupForm.BuildLaunchArguments("unknown"));
+    }
+
+    [Theory]
+    [InlineData("{\"model_config_list\":[{\"config\":{\"name\":\"whisper-large-v3-int4-ov\"}}]}", true)]
+    [InlineData("{\"mediapipe_config_list\":[{\"name\":\"whisper-large-v3-int4-ov\"}]}", true)]
+    [InlineData("{\"model_config_list\":[{\"config\":{\"name\":\"another-model\"}}]}", false)]
+    [InlineData("{invalid", false)]
+    public void AvailableWhisperModels_RequiresExternalCatalogEntry(string json, bool hasInt4)
+    {
+        using var sandbox = new TestDirectory();
+        Assert.Equal([GuidedSetupForm.TurboAlias], GuidedSetupForm.AvailableWhisperModels(sandbox.Path));
+        var directory = System.IO.Path.Combine(sandbox.Path, "ovms-models");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(System.IO.Path.Combine(directory, "whisper.json"), json);
+        var models = GuidedSetupForm.AvailableWhisperModels(sandbox.Path);
+        Assert.Equal(hasInt4 ? new[] { GuidedSetupForm.TurboAlias, GuidedSetupForm.Int4Alias } : new[] { GuidedSetupForm.TurboAlias }, models);
+    }
+
+    [Theory]
     [InlineData(SetupAction.Install, "install", "--developer-preview")]
     [InlineData(SetupAction.Repair, "repair", "--developer-preview")]
     [InlineData(SetupAction.VerifyInstalled, "verify-installed", "--developer-preview")]

@@ -13,6 +13,8 @@ namespace HermesOvms.RuntimeManager;
 public sealed record WorkerLaunch(string Launcher, IReadOnlyList<string> Arguments, string WorkerImage, string HermesHome,
     string ManagerSha256, TimeSpan DiscoveryTimeout)
 {
+    public bool InteractiveConsole { get; init; }
+
     internal void Validate()
     {
         static bool Local(string path) => Path.IsPathFullyQualified(path) && Regex.IsMatch(path, @"\A[A-Za-z]:\\") &&
@@ -179,9 +181,12 @@ public sealed class WorkerEnrollment : IAsyncDisposable
         try
         {
             var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
-            const uint flags = 0x4 | 0x400 | 0x08000000; // suspended, Unicode environment, no window
-            if (!CreateProcessW(launch.Launcher, line, IntPtr.Zero, IntPtr.Zero, false, flags, environment,
-                Path.GetDirectoryName(launch.Launcher)!, ref startup, out var information)) throw new Win32Exception();
+            uint flags = 0x4 | 0x400 | (launch.InteractiveConsole ? 0u : 0x08000000);
+            ProcessInformation information;
+            if (launch.InteractiveConsole && GetConsoleCP() != 0)
+                information = CreateInteractiveProcess(launch, line, environment, flags);
+            else if (!CreateProcessW(launch.Launcher, line, IntPtr.Zero, IntPtr.Zero, false, flags, environment,
+                Path.GetDirectoryName(launch.Launcher)!, ref startup, out information)) throw new Win32Exception();
             using var process = new KernelHandle(information.Process);
             using var thread = new KernelHandle(information.Thread);
             Process? launched = null;
@@ -196,6 +201,45 @@ public sealed class WorkerEnrollment : IAsyncDisposable
             catch { TerminateProcess(process, 1); launched?.Dispose(); throw; }
         }
         finally { Marshal.FreeHGlobal(environment); }
+    }
+
+    private static ProcessInformation CreateInteractiveProcess(WorkerLaunch launch, StringBuilder line, IntPtr environment, uint flags)
+    {
+        var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Inherit = true };
+        using var input = CreateFileW("CONIN$", 0xc0000000, 3, ref security, 3, 0, IntPtr.Zero);
+        if (input.IsInvalid) throw new Win32Exception();
+        using var output = CreateFileW("CONOUT$", 0xc0000000, 3, ref security, 3, 0, IntPtr.Zero);
+        if (output.IsInvalid) throw new Win32Exception();
+        IntPtr attributes = IntPtr.Zero, handles = IntPtr.Zero;
+        bool ready = false;
+        try
+        {
+            IntPtr size = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            attributes = Marshal.AllocHGlobal(size);
+            if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new Win32Exception();
+            ready = true;
+            handles = Marshal.AllocHGlobal(IntPtr.Size * 2);
+            Marshal.WriteIntPtr(handles, input.DangerousGetHandle());
+            Marshal.WriteIntPtr(handles, IntPtr.Size, output.DangerousGetHandle());
+            if (!UpdateProcThreadAttribute(attributes, 0, (IntPtr)0x20002, handles, (IntPtr)(IntPtr.Size * 2), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception();
+            var startup = new StartupInfoEx
+            {
+                Startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100,
+                    StdInput = input.DangerousGetHandle(), StdOutput = output.DangerousGetHandle(), StdError = output.DangerousGetHandle() },
+                Attributes = attributes,
+            };
+            if (!CreateProcessInteractiveW(launch.Launcher, line, IntPtr.Zero, IntPtr.Zero, true, flags | 0x80000, environment,
+                Path.GetDirectoryName(launch.Launcher)!, ref startup, out var information)) throw new Win32Exception();
+            return information;
+        }
+        finally
+        {
+            if (ready) DeleteProcThreadAttributeList(attributes);
+            Marshal.FreeHGlobal(attributes);
+            Marshal.FreeHGlobal(handles);
+        }
     }
 
     // Derived from the OS and the validated launch only; nothing is copied from the manager environment.
@@ -366,9 +410,22 @@ public sealed class WorkerEnrollment : IAsyncDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes { public int Size; public IntPtr Descriptor; [MarshalAs(UnmanagedType.Bool)] public bool Inherit; }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct ProcessInformation { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
 
     [DllImport("kernel32", SetLastError = true)] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32")] private static extern uint GetConsoleCP();
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, ref SecurityAttributes security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern KernelHandle CreateJobObjectW(IntPtr security, string? name);
     [DllImport("kernel32", SetLastError = true)] private static extern bool SetInformationJobObject(KernelHandle job, int type, ref ExtendedLimit limits, int size);
     [DllImport("kernel32", SetLastError = true)] private static extern bool QueryInformationJobObject(KernelHandle job, int type, [Out] byte[] buffer, int size, IntPtr returned);
@@ -385,4 +442,7 @@ public sealed class WorkerEnrollment : IAsyncDisposable
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processSecurity, IntPtr threadSecurity,
         bool inherit, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation information);
+    [DllImport("kernel32", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessInteractiveW(string application, StringBuilder commandLine, IntPtr processSecurity, IntPtr threadSecurity,
+        bool inherit, uint flags, IntPtr environment, string directory, ref StartupInfoEx startup, out ProcessInformation information);
 }

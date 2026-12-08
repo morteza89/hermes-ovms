@@ -180,7 +180,6 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
         var profile = run.Profile!;
         var expectedService = llm ? "Llm" : "Whisper";
         var expectedAlias = llm ? profile.Llm.Alias : profile.Whisper.Alias;
-        var expectedPort = new Uri(profile.BaseUrl).Port + (llm ? 0 : 2);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(run.Cancellation);
         linked.CancelAfter(ReadyTimeout);
         var gate = new object();
@@ -199,7 +198,7 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
             linked.Cancel();
         });
 
-        string[] args = [llm ? "run-llm" : "run-whisper", "--developer-preview", "--approve-launch"];
+        string[] args = BuildReadinessArguments(llm);
         var result = await services.Runner.RunAsync(run.Options.PreviewExecutablePath, args, SetupCoordinator.BuildEnvironment(run.Options.ImportDirectory), watcher, linked.Token);
         if (result.ProcessMayRemain) run.Unconfirmed = true;
 
@@ -215,7 +214,7 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
         var problems = new List<string>();
         if (seen.Service != expectedService) problems.Add($"READY named service {seen.Service}, expected {expectedService}.");
         if (seen.ModelAlias != expectedAlias) problems.Add("READY named an unexpected model alias.");
-        if (seen.BaseUrl.Scheme != Uri.UriSchemeHttp || !seen.BaseUrl.IsLoopback || seen.BaseUrl.Port != expectedPort) problems.Add($"READY endpoint is not loopback HTTP port {expectedPort}.");
+        if (!IsEphemeralReadinessEndpoint(seen.BaseUrl)) problems.Add("READY endpoint is not loopback HTTP on an unprivileged port.");
         if (process is null) problems.Add($"PID {seen.Pid} was not running when READY was reported.");
         else
         {
@@ -228,6 +227,12 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
         return StepResult.Passed(step, $"OVMS {seen.Service} ready on {seen.BaseUrl.Host}:{seen.BaseUrl.Port} after {seen.Milliseconds.ToString("N0", CultureInfo.InvariantCulture)} ms; PID {seen.Pid} confirmed as the installed ovms.exe, then stopped.",
             $"Model alias {seen.ModelAlias}", "Readiness only: no prompt or audio was sent.");
     }
+
+    internal static string[] BuildReadinessArguments(bool llm) =>
+        [llm ? "run-llm" : "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"];
+
+    internal static bool IsEphemeralReadinessEndpoint(Uri endpoint) =>
+        endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback && endpoint.Port is >= 1024 and <= 65535;
 
     private StepResult CheckStockProfiles(Run run)
     {

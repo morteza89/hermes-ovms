@@ -78,7 +78,7 @@ internal static class Workflow
     {
         if(profileVersion!=1)throw new IOException("Stock OVMS does not report the compiled graph's GPU UUID to this launcher. No generation-bound device evidence; capability launch refused.");
     }
-    internal static async Task Execute(string command,Inputs inputs)
+    internal static async Task Execute(string command,Inputs inputs,string? whisperAlias=null,string[]? chatArguments=null,bool ephemeralPorts=false)
     {
         bool installing=command is "install" or "repair";
         bool removing=command is "rollback" or "uninstall";
@@ -130,6 +130,17 @@ internal static class Workflow
             }
             Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
         }
+        if(command=="provision-whisper")
+        {
+            if(state.Removing || state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("No complete preview installation; install or repair first.");
+            Console.WriteLine("Downloading or verifying the optional Whisper large-v3 INT4 model; this can take several minutes.");
+            using var provisioningStop=new CancellationTokenSource();
+            ConsoleCancelEventHandler handler=(_,eventArgs)=>{eventArgs.Cancel=true;provisioningStop.Cancel();};
+            Console.CancelKeyPress+=handler;
+            try {await WhisperProvisioner.EnsureAsync(Root,provisioningStop.Token);}
+            finally {Console.CancelKeyPress-=handler;}
+            Console.WriteLine("Optional Whisper large-v3 INT4 model is ready.");return;
+        }
         if(command is "rollback" or "uninstall")
         {
             // Signed, floor-matched authorization is required even without a cache receipt; the mutex is held through the last receipt write.
@@ -159,9 +170,62 @@ internal static class Workflow
         RequireStockLaunchPolicy(inputs.Profile.Version);
         if(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches legacy policy.");
         var dir=Path.Combine(Root,"ovms-deployment-v1");
+        if(command=="chat-whisper")
+        {
+            if(whisperAlias==WhisperModelSelection.Int4Alias)
+            {
+                Console.WriteLine("Verifying the optional Whisper large-v3 INT4 model.");
+                await WhisperProvisioner.EnsureAsync(Root,CancellationToken.None);
+            }
+            var selection=WhisperModelSelection.Resolve(Root,whisperAlias!);
+            using var whisperConfig=WhisperModelSelection.PrepareRuntimeConfig(Root,selection);
+            var budget=ProvisioningResources.Measure(Root);
+            if(Math.Min(budget.AvailableBytes,budget.CommitBytes)<(10L<<30))throw new IOException("Insufficient model startup headroom.");
+            var executable=Path.Combine(dir,"ovms","ovms.exe");
+            var whisperService=new ServiceDefinition(1,ServiceKind.Whisper,executable,whisperConfig.Path,new Uri(inputs.Integration.BaseUrl).Port+2,new Uri(inputs.Integration.BaseUrl).Port+3,selection.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
+            var selectedHome=Home;
+            var forwarded=chatArguments??[];
+            if(forwarded is ["--isolated-home",var alternateHome,..var remaining])
+            {
+                if(!Path.IsPathFullyQualified(alternateHome) || !Directory.Exists(alternateHome))throw new IOException("Isolated Hermes home must be an existing absolute directory.");
+                selectedHome=Path.GetFullPath(alternateHome);
+                StockProfile.RequireIsolated(selectedHome,StockProfile.CandidateHomes(key=>key=="HERMES_HOME"?null:Environment.GetEnvironmentVariable(key)));
+                forwarded=remaining;
+            }
+            if(forwarded.Any(argument=>argument is "--profile" or "-p" || argument.StartsWith("--profile=",StringComparison.Ordinal)))throw new ArgumentException("Profile overrides are not supported for enrolled Hermes.");
+            var hermes=HermesInstallation.Detect(inputs.Integration,selectedHome);
+            var package=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(hermes.Cli)!,".."));
+            var workers=Directory.EnumerateDirectories(Path.Combine(package,"tools"),"python-*").Select(path=>Path.Combine(path,"python.exe")).Where(File.Exists).ToArray();
+            if(workers.Length!=1)throw new IOException("Cannot identify the packaged Hermes Python worker.");
+            using var self=Process.GetCurrentProcess();
+            var image=self.MainModule?.FileName??throw new IOException("Cannot identify the Whisper manager.");
+            using var imageFile=File.OpenRead(image);
+            var digest=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(imageFile));
+            using var whisperLease=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
+            await using var supervisor=new ServiceSupervisor(whisperService,new PreviewApproval(whisperService),new RuntimeLog());
+            using var startup=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            await supervisor.StartAsync(startup.Token);
+            var arguments=forwarded is ["--hermes-command",var hermesCommand,..var commandArguments]
+                ? new[]{hermesCommand}.Concat(commandArguments).ToArray()
+                : new[]{"chat"}.Concat(forwarded).ToArray();
+            var launch=new WorkerLaunch(hermes.Cli,arguments,workers[0],selectedHome,digest,TimeSpan.FromMinutes(1)){InteractiveConsole=true};
+            ConsoleCancelEventHandler handler=(_,eventArgs)=>eventArgs.Cancel=true;
+            Console.CancelKeyPress+=handler;
+            try
+            {
+                await using var enrollment=await WorkerEnrollment.StartAsync(supervisor,launch,startup.Token);
+                Console.WriteLine($"Whisper {selection.Alias} ready; Hermes worker enrolled.");
+                await enrollment.Completion;
+            }
+            finally {Console.CancelKeyPress-=handler;await supervisor.StopAsync(CancellationToken.None);}
+            return;
+        }
         var llm=command=="run-llm";int port=new Uri(inputs.Integration.BaseUrl).Port+(llm?0:2);
-        var service=new ServiceDefinition(1,llm?ServiceKind.Llm:ServiceKind.Whisper,Path.Combine(dir,"ovms","ovms.exe"),Path.Combine(dir,llm?"llm.json":"whisper.json"),port,port+1,llm?inputs.Profile.Llm.Alias:inputs.Profile.Whisper.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
-        Console.WriteLine($"Developer preview only: {service.Executable} --config_path {service.GraphConfig}; loopback REST {port}, gRPC {port+1}. Ctrl+C stops. No audio or prompts sent.");
+        var executablePath=Path.Combine(dir,"ovms","ovms.exe");
+        var service=ephemeralPorts
+            ? (llm?SequentialRuntime.Define(inputs.Profile,executablePath,Path.Combine(dir,"llm.json"),Path.Combine(dir,"whisper.json")).Llm:SequentialRuntime.Define(inputs.Profile,executablePath,Path.Combine(dir,"llm.json"),Path.Combine(dir,"whisper.json")).Whisper)
+            : new ServiceDefinition(1,llm?ServiceKind.Llm:ServiceKind.Whisper,executablePath,Path.Combine(dir,llm?"llm.json":"whisper.json"),port,port+1,llm?inputs.Profile.Llm.Alias:inputs.Profile.Whisper.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
+        Console.WriteLine($"Developer preview only: {service.Executable} --config_path {service.GraphConfig}; loopback REST {service.RestPort}, gRPC {service.GrpcPort}. Ctrl+C stops. No audio or prompts sent.");
         using var lease=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
         using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
         var timer=Stopwatch.StartNew();var log=new RuntimeLog();
