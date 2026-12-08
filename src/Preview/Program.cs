@@ -5,13 +5,14 @@ using HermesOvms.Configuration;
 using HermesOvms.Installer;
 
 var command=args.FirstOrDefault();
-if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall" or "provision-whisper", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"] and not ["chat-whisper", "--developer-preview", "--approve-launch", _, ..])
+if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy" or "prepare-offline-inputs"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall" or "provision-whisper", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"] and not ["chat-whisper", "--developer-preview", "--approve-launch", _, ..])
 { Console.WriteLine("Developer preview: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | provision-whisper --developer-preview | run-llm/run-whisper --developer-preview --approve-launch | chat-whisper --developer-preview --approve-launch <whisper-alias> [Hermes chat arguments]"); return args.Length==0 ? 0 : 2; }
 try
 {
     using var token=WindowsIdentity.GetCurrent();
     if(new WindowsPrincipal(token).IsInRole(WindowsBuiltInRole.Administrator))throw new InvalidOperationException("Use an unelevated console.");
     var inputs=new Inputs();
+    if(command=="prepare-offline-inputs"){await OfflineInputs.ExportAsync(inputs);return 0;}
     if(command=="review-successor"){inputs.ReviewSuccessor(args[1],args[2]);return 0;}
     if(command=="draft-policy")
     {
@@ -72,8 +73,19 @@ internal sealed class Inputs
     internal readonly IntegrationProfile Integration;
     internal long Size=>Document.Targets.Sum(member=>member.Size);
     internal long Disk=>checked(Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)))+QwenProvisioningManifest.Size);
-    internal readonly string? Import=Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT");
-    internal string Member(ReleaseTarget member)=>Path.Combine(Import??throw new InvalidOperationException("No local import selected."),member.Id);
+    internal static string? ImportDirectory()
+    {
+        if(Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT") is {Length:>0} selected)return selected;
+        var adjacent=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","offline-inputs"));
+        return Directory.Exists(adjacent)?adjacent:null;
+    }
+    internal readonly string? Import=ImportDirectory();
+    internal string Member(ReleaseTarget member)
+    {
+        var path=Path.Combine(Import??throw new InvalidOperationException("No local import selected."),member.Id);
+        WhisperProvisioner.CheckPath(path);
+        return path;
+    }
     internal static string Asset(string path)=>Path.Combine(AppContext.BaseDirectory,path);
     internal string Graph(bool llm)=>Asset(llm ? "config/graphs/llm.pbtxt" : "config/graphs/whisper.pbtxt");
     internal ReleaseAuthority Authority(string root)=>new(root,"hermes-ovms","development",Bootstrap,[new(Signer,1,1)],Document.Targets.ToDictionary(member=>member.Id,member=>member.Policy),TimeProvider.System);

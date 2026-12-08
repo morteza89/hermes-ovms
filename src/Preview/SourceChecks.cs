@@ -45,6 +45,21 @@ internal static class SourceChecks
         try
         {
             var targets=inputs.Authority(temp.FullName).Accept(inputs.Payload,inputs.Signature);
+            var previous=Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT");
+            try
+            {
+                Environment.SetEnvironmentVariable("HERMES_OVMS_IMPORT",temp.FullName);
+                var member=new PinnedModelMember("member.bin",1,Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(new byte[]{42})));
+                var source=Path.Combine(temp.CreateSubdirectory("model").FullName,member.Name);
+                using var offline=new HttpClient(new Reply(_=>throw new InvalidOperationException("Offline model import attempted network access.")));
+                await File.WriteAllBytesAsync(source,new byte[]{42});
+                await WhisperProvisioner.DownloadAsync(offline,temp.CreateSubdirectory("valid").FullName,"model","revision",member,default);
+                await File.WriteAllBytesAsync(source,new byte[]{43});
+                try { await WhisperProvisioner.DownloadAsync(offline,temp.CreateSubdirectory("invalid").FullName,"model","revision",member,default); throw new InvalidOperationException("Accepted corrupt offline model."); }
+                catch(InvalidDataException) { }
+                Console.WriteLine("PASS offline model import verifies digest without network fallback.");
+            }
+            finally { Environment.SetEnvironmentVariable("HERMES_OVMS_IMPORT",previous); }
             var origin=targets.First(target=>target.Artifact.Url.Host=="github.com").Artifact.Url;
             foreach(var scenario in new[]{"publisher CDN","foreign redirect","publisher denial","unsigned source"})
             {

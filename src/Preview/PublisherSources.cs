@@ -21,7 +21,12 @@ internal sealed class PublisherSources(IEnumerable<ApprovedTarget> targets,HttpM
         for(var hop=0;hop<=6;hop++)
         {
             using var get=new HttpRequestMessage(HttpMethod.Get,next);
-            var response=await base.SendAsync(get,token);
+            HttpResponseMessage response;
+            try { response=await base.SendAsync(get,token); }
+            catch(HttpRequestException error) when(error.HttpRequestError==HttpRequestError.SecureConnectionError)
+            {
+                throw new HttpRequestException(error.HttpRequestError,$"Secure connection to {next.IdnHost} failed. Use an approved network or the prepared offline-inputs folder beside Setup; do not delete the install cache.",error);
+            }
             if(response.StatusCode is HttpStatusCode.OK)return response;
             if(response.StatusCode is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect))
             {

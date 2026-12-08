@@ -6,10 +6,16 @@ Windows x64, an Intel GPU, internet access and about 39 GiB of free disk space a
 
 ### Download the installer
 
-1. Download [HermesOvms-Windows-x64.zip](https://github.com/morteza89/hermes-ovms/releases/download/preview-hermes-1-whisper-test-1/HermesOvms-Windows-x64.zip), the one-click developer installer built from this test branch. Use the installer asset, not GitHub's source ZIP.
+1. Download [HermesOvms-Windows-x64.zip](https://github.com/morteza89/hermes-ovms/releases/download/preview-hermes-offline-test-2/HermesOvms-Windows-x64.zip), the one-click developer installer built from this test branch. Use the installer asset, not GitHub's source ZIP.
 2. Extract the entire ZIP, then double-click `HermesOvms.Setup.exe` in the extracted folder. Keep the other files alongside it.
 
 Git and .NET are not needed for this option.
+
+### Install when model downloads are blocked
+
+On a PC where this preview is already fully installed, extract the new installer and double-click **Prepare offline inputs.cmd**. Allow about 23 GB of extra free space. This copies only pinned, hash-verified OVMS and model files; it includes Whisper INT4 if installed. Wait for **Verified offline inputs ready**. Transfer the whole extracted installer folder, including `offline-inputs`, to a local fixed drive on the target PC using NTFS or exFAT media (one file exceeds FAT32's limit). Double-click **HermesOvms.Setup.exe** there. No folder selection or model network connection is needed. A previously interrupted setup can reuse verified files.
+
+The public ZIP contains no model weights. Only transfer inputs where the publisher licenses and your organization permit it. The target still needs a supported Windows Hermes Desktop installation or access to install it, the supported GPU/driver, and setup disk/memory headroom in addition to the transferred folder. This is not a general offline installer for Hermes Desktop.
 
 ### Build from source
 
