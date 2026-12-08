@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using YamlDotNet.RepresentationModel;
 
 namespace HermesOvms.Configuration;
@@ -26,12 +27,21 @@ internal sealed class Receipt
 public sealed class ConfigurationManager
 {
     private const string Plugin="intel-ovms-stt";
-    private readonly string home, assets;
+    private const string PreviousLlmRuntimeSha256="0761D346A9A6B18CA027D84F3350CB8957E63EFF80C065B506167AA6B5F58976";
+    internal static bool CanUpgradeLlmRuntime(string name,string digest,bool registered) =>
+        name=="runtime.py" && registered && digest==PreviousLlmRuntimeSha256;
+    private readonly string home, assets, llmProviderAssets;
     private readonly IntegrationProfile profile;
     internal Action? BeforeCommit {get;set;}
-    public ConfigurationManager(HermesInstallation installation,IntegrationProfile profile,string pluginAssets)
-    { profile.Validate(); this.profile=profile;home=Path.GetFullPath(installation.Home);assets=Path.GetFullPath(pluginAssets); }
+    public ConfigurationManager(HermesInstallation installation,IntegrationProfile profile,string pluginAssets,string? llmProviderAssets=null)
+    { profile.Validate(); this.profile=profile;home=Path.GetFullPath(installation.Home);assets=Path.GetFullPath(pluginAssets);llmProviderAssets=llmProviderAssets??Path.Combine(AppContext.BaseDirectory,"plugins","intel-ovms-llm");this.llmProviderAssets=Path.GetFullPath(llmProviderAssets); }
     private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
+    private static bool SameJson(string? left,string? right)
+    {
+        if(left==null || right==null)return left==right;
+        try{return JsonNode.DeepEquals(JsonNode.Parse(left),JsonNode.Parse(right));}
+        catch(JsonException){return false;}
+    }
     public ConfigurationPlan Preview(IntegrationAction action)=>Process(action,null);
     public void Apply(ConfigurationPlan approved)=>Process(approved.Action,approved);
 
@@ -56,15 +66,15 @@ public sealed class ConfigurationManager
         void Set(string key,string after)
         {
             var before=doc.Raw(key);
-            if(receipt.Values.TryGetValue(key,out var existing) && before!=existing.After)throw new IOException("User changed owned setting: "+key);
-            if(before==after)return;
+            if(receipt.Values.TryGetValue(key,out var existing) && !SameJson(before,existing.After) && before!=existing.After)throw new IOException("User changed owned setting: "+key);
+            if(before==after || SameJson(before,after))return;
             var parent=key.Split('.')[0]; if(doc.Node(parent)==null && !receipt.Parents.Contains(parent))receipt.Parents.Add(parent);
             doc.Set(key,after);receipt.Values[key]=new(existing?.Before??before,doc.Raw(key)!);changes.Add("set "+key);
         }
         void Restore(string key)
         {
             if(!receipt.Values.TryGetValue(key,out var value))return;
-            if(doc.Raw(key)!=value.After){if(key=="plugins.enabled" && doc.RemoveMember(key,Plugin))changes.Add("remove STT enable entry only");notes.Add("Preserved user edit: "+key);receipt.Values.Remove(key);return;}
+            if(doc.Raw(key)!=value.After && !SameJson(doc.Raw(key),value.After)){if(key=="plugins.enabled" && doc.RemoveMember(key,Plugin))changes.Add("remove STT enable entry only");notes.Add("Preserved user edit: "+key);receipt.Values.Remove(key);return;}
             doc.Set(key,value.Before);receipt.Values.Remove(key);changes.Add("restore "+key);
         }
         bool Listed(string key)
@@ -93,6 +103,43 @@ public sealed class ConfigurationManager
             }
             if(!hasPlugins){receipt.PluginsDirectory=true;changes.Add("create plugins directory");}
             if(!hasFolder){receipt.PluginDirectory=true;changes.Add("create STT directory");}
+
+            var envPath=Path.Combine(home,".env");
+            var envExisting=tx.Read(envPath);
+            var envUtf8=new UTF8Encoding(false,true);
+            var envText=envExisting==null?"":envUtf8.GetString(envExisting).Replace("\r\n","\n").Replace('\r','\n');
+            var envLines=envText.Split('\n').ToList();
+            void SetEnv(string key,string value)
+            {
+                var prefix=key+"=";
+                var index=envLines.FindIndex(line=>line.StartsWith(prefix,StringComparison.Ordinal));
+                if(index>=0)envLines[index]=prefix+value;else envLines.Add(prefix+value);
+            }
+            SetEnv("HERMES_OVMS_API_KEY","no-key-required");
+            SetEnv("HERMES_OVMS_BASE_URL","http://127.0.0.1:18082/v1");
+            var envNext=envUtf8.GetBytes(string.Join("\n",envLines.Where(line=>line.Length>0))+"\n");
+            if(!envNext.AsSpan().SequenceEqual(envExisting??[]))writes[envPath]=(envExisting,envNext);
+
+            if(Directory.Exists(llmProviderAssets))
+            {
+                var modelProviders=Path.Combine(home,"plugins","model-providers");
+                var llmProviderFolder=Path.Combine(modelProviders,"intel-ovms-llm");
+                foreach(var payloadPath in Directory.EnumerateFiles(llmProviderAssets,"*",SearchOption.TopDirectoryOnly))
+                {
+                    var name=Path.GetFileName(payloadPath);
+                    if(name is "__pycache__")continue;
+                    var target=Path.Combine(llmProviderFolder,name);
+                    var payload=File.ReadAllBytes(payloadPath);
+                    var existing=tx.Read(target);
+                    observations.Add("llm:"+name+":"+(existing==null?"absent":Hash(existing)));
+                    if(existing!=null && !existing.AsSpan().SequenceEqual(payload))
+                    {
+                        if(!CanUpgradeLlmRuntime(name,Hash(existing),stored!=null && receipt.Values.ContainsKey(providerPath)))throw new IOException("Existing OVMS model-provider plugin differs: "+name);
+                        writes[target]=(existing,payload);changes.Add("upgrade OVMS model provider "+name);
+                    }
+                    if(existing==null){writes[target]=(null,payload);changes.Add("install OVMS model provider "+name);}
+                }
+            }
         }
         foreach(var name in IntegrationProfile.Members)
         {
@@ -109,7 +156,7 @@ public sealed class ConfigurationManager
         }
         if(action is IntegrationAction.ActivateLlm or IntegrationAction.ActivateStt)
         {
-            if(stored==null || doc.Raw(providerPath)!=registration)throw new InvalidOperationException("Register the reviewed integration first.");
+            if(stored==null || !SameJson(doc.Raw(providerPath),registration))throw new InvalidOperationException("Register the reviewed integration first.");
             if(action==IntegrationAction.ActivateStt)
             {
                 if(!Listed("plugins.enabled") || Listed("plugins.disabled") || doc.Node("stt.enabled") is YamlScalarNode {Value:"false"})throw new IOException("STT disabled by user.");
@@ -144,7 +191,18 @@ public sealed class ConfigurationManager
         var plan=new ConfigurationPlan(1,action,Hash(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(observations))),current,changes.ToArray(),notes.ToArray());
         if(approved==null)return plan;
         if(approved.Version!=1 || approved.Approval!=plan.Approval)throw new IOException("Preview expired; review current configuration.");
-        if(action==IntegrationAction.Register){if(!hasPlugins)tx.MakeDirectory(plugins);if(!hasFolder)tx.MakeDirectory(folder);}
+        if(action==IntegrationAction.Register)
+        {
+            if(!hasPlugins)tx.MakeDirectory(plugins);
+            if(!hasFolder)tx.MakeDirectory(folder);
+            if(Directory.Exists(llmProviderAssets))
+            {
+                var modelProviders=Path.Combine(home,"plugins","model-providers");
+                var llmProviderFolder=Path.Combine(modelProviders,"intel-ovms-llm");
+                if(!Directory.Exists(modelProviders))tx.MakeDirectory(modelProviders);
+                if(!Directory.Exists(llmProviderFolder))tx.MakeDirectory(llmProviderFolder);
+            }
+        }
         foreach(var (path,write) in writes)tx.Change(path,write.Before,write.After);
         if(action==IntegrationAction.Register){foreach(var name in receipt.Files.Keys)receipt.Identities[name]=tx.Identity(Path.Combine(folder,name))??throw new IOException("Cannot establish plugin ownership.");nextReceipt=JsonSerializer.SerializeToUtf8Bytes(receipt);}
         if(Different(stored,nextReceipt))tx.Change(journal,stored,nextReceipt);

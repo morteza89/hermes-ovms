@@ -88,7 +88,7 @@ The probe checks the ZIP against the signed artifact, extracts a fixed DLL set i
 | Platform | Detected | Runtime supported | Models initialized | Functional requests | Release-qualified |
 |---|---|---|---|---|---|
 | LNL Arc 140V | Observed on historical PC | GPU backend previously observed | Historical trials, not this new path | Historical bounded LLM/Whisper experiments only | No |
-| PTL Arc B390 | Operator reports `DEV_B080`, driver `32.0.101.8860`; collect actual inventory | Unknown until probe runs there | Not tested | Not tested | No |
+| PTL Arc B390 | Observed `DEV_B080`, driver `32.0.101.8860` on 2026-12-04 | OpenVINO 2026.5.0 enumerated the Intel GPU and reported a nonzero UUID and capabilities; discovery only | Not tested | Not tested | No |
 | NVL / other generations | Not observed here | Unknown | Not tested | Not tested | No |
 
 **What still blocks full v2 use:** issuance of a trusted common release, enrollment of a fresh graph/device binding with per-launch UUID remapping, supervised initialization and verified per-model execution on the intended PC. The probe has no access to the remote PTL hardware from this checkout. Existing stock-Hermes detection, isolated provider/plugin, verify/repair/rollback remain; automatic MSIX installation, general in-place upgrade, stock-chat peer protection, new-build authenticated Whisper worker enrollment and production protected-path/loader approval are not delivered by this change. Do not claim a new hardware generation or model pipeline is qualified until it passes the actual tests.

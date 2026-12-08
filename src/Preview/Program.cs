@@ -5,8 +5,8 @@ using HermesOvms.Configuration;
 using HermesOvms.Installer;
 
 var command=args.FirstOrDefault();
-if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"])
-{ Console.WriteLine("From repository root: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | run-llm/run-whisper --developer-preview --approve-launch"); return args.Length==0 ? 0 : 2; }
+if (args is not ["plan" or "verify-inputs" or "self-test" or "discover" or "draft-policy"] and not ["review-successor", _, _] and not ["discover-runtime", "--developer-preview", _, _] and not ["discover-runtime", "--developer-preview", _, _, _] and not ["install" or "repair" or "verify-installed" or "rollback" or "uninstall" or "provision-whisper", "--developer-preview"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch"] and not ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"] and not ["chat-whisper", "--developer-preview", "--approve-launch", _, ..])
+{ Console.WriteLine("Developer preview: discover | discover-runtime --developer-preview <zip> <probe-directory> [GPU-UUID] | plan | verify-inputs | self-test | install/repair/verify-installed/rollback/uninstall --developer-preview | provision-whisper --developer-preview | run-llm/run-whisper --developer-preview --approve-launch | chat-whisper --developer-preview --approve-launch <whisper-alias> [Hermes chat arguments]"); return args.Length==0 ? 0 : 2; }
 try
 {
     using var token=WindowsIdentity.GetCurrent();
@@ -19,7 +19,7 @@ try
         try
         {
             inputs.Authority(temp.FullName).Accept(inputs.Payload,inputs.Signature);
-            var policy=Inputs.Read("config/capability-v2.json");
+            var policy=Inputs.Read(Inputs.Asset("config/capability-v2.json"));
             var candidate=inputs.Document with {Sequence=checked(inputs.Document.Sequence+1),Provisioning=inputs.Profile with {Version=2,GpuPolicySha256=Convert.ToHexString(SHA256.HashData(policy))}};
             Console.Error.WriteLine("Unsigned review draft only. Issuance, successor SPKI/window and bootstrap approval required.");
             using var output=Console.OpenStandardOutput();output.Write(JsonSerializer.SerializeToUtf8Bytes(candidate));
@@ -36,13 +36,13 @@ try
     }
     if(command=="self-test"){Workflow.CheckSession(inputs);await SourceChecks.Run(inputs);return 0;}
     if(command=="verify-inputs"){await inputs.VerifyInputs();return 0;}
-    if(command!="plan"){await Workflow.Execute(command!,inputs);return 0;}
+    if(command!="plan"){await Workflow.Execute(command!,inputs,command=="chat-whisper"?args[3]:null,command=="chat-whisper"?args[4..]:null,args is ["run-llm" or "run-whisper", "--developer-preview", "--approve-launch", "--ephemeral-ports"]);return 0;}
     var inventory=new Snapshot(new WindowsInventory().Read());
     foreach(var adapter in inventory.Read().Adapters)Console.WriteLine($"Adapter {adapter.HardwareId} driver {adapter.DriverVersion}");
     var gpu=ProvisioningAdmission.Inspect(inputs.Profile,inventory,inputs.Gpu);
     var resources=ProvisioningResources.Measure(Inputs.Root);
     Console.WriteLine($"GPU policy: {gpu}; OVMS {inputs.Profile.RuntimeVersion}; publisher view only\nLLM {inputs.Profile.Llm.Repository}@{inputs.Profile.Llm.Revision}\nSTT {inputs.Profile.Whisper.Repository}@{inputs.Profile.Whisper.Revision}");
-    Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
+    Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; additional pinned Qwen 27B: {QwenProvisioningManifest.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
     if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Not admitted by this release's provisioning policy. This is not a runtime capability result.");
     inputs.CheckSources();
     var scratch=Directory.CreateTempSubdirectory("ovms-preview-plan-");
@@ -71,18 +71,19 @@ internal sealed class Inputs
     internal readonly ProvisioningProfile Profile;
     internal readonly IntegrationProfile Integration;
     internal long Size=>Document.Targets.Sum(member=>member.Size);
-    internal long Disk=>Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)));
+    internal long Disk=>checked(Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)))+QwenProvisioningManifest.Size);
     internal readonly string? Import=Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT");
     internal string Member(ReleaseTarget member)=>Path.Combine(Import??throw new InvalidOperationException("No local import selected."),member.Id);
-    internal string Graph(bool llm)=>llm ? "config/graphs/llm.pbtxt" : "config/graphs/whisper.pbtxt";
+    internal static string Asset(string path)=>Path.Combine(AppContext.BaseDirectory,path);
+    internal string Graph(bool llm)=>Asset(llm ? "config/graphs/llm.pbtxt" : "config/graphs/whisper.pbtxt");
     internal ReleaseAuthority Authority(string root)=>new(root,"hermes-ovms","development",Bootstrap,[new(Signer,1,1)],Document.Targets.ToDictionary(member=>member.Id,member=>member.Policy),TimeProvider.System);
     internal void ReviewSuccessor(string cmsBase64Path,string publicPin)
     {
         const string digest="F9D4E21781AD0BA3444991C0D78105E458551152DF74285DF336C0B6A4E4FD14";
         if(publicPin.Length!=64 || !publicPin.All(Uri.IsHexDigit) || publicPin.Equals(Signer,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Expected independently authorized successor SPKI SHA-256, not the historical signer.");
-        var candidate=Read("config/release-v2.unsigned.json",digest);
+        var candidate=Read(Asset("config/release-v2.unsigned.json"),digest);
         var next=JsonSerializer.Deserialize<ReleaseDocument>(candidate)!;
-        Read("config/capability-v2.json",next.Provisioning!.GpuPolicySha256);
+        Read(Asset("config/capability-v2.json"),next.Provisioning!.GpuPolicySha256);
         var signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read(cmsBase64Path)));
         var temp=Directory.CreateTempSubdirectory("ovms-successor-review-");
         try
@@ -134,16 +135,16 @@ internal sealed class Inputs
     {
         if(Import!=null && (!Path.IsPathFullyQualified(Import) || !Directory.Exists(Import)))throw new IOException("HERMES_OVMS_IMPORT must name an existing absolute import directory.");
         Read(Graph(true),Profile.Llm.GraphSha256);Read(Graph(false),Profile.Whisper.GraphSha256);
-        foreach(var plugin in Integration.PluginFiles)Read(Path.Combine("plugins/intel-ovms-stt",plugin.Key),plugin.Value);
+        foreach(var plugin in Integration.PluginFiles)Read(Path.Combine(Asset("plugins/intel-ovms-stt"),plugin.Key),plugin.Value);
         Console.WriteLine($"{Document.Targets.Length} targets; {(Import==null?"public publisher HTTPS sources":"local import, no network fallback")}; graph and plugin hashes checked. Signed artifact verification occurs during install.");
     }
     internal Inputs()
     {
-        Payload=Read("experiments/4B/release.json",Bootstrap);
+        Payload=Read(Asset("experiments/4B/release.json"),Bootstrap);
         Document=JsonSerializer.Deserialize<ReleaseDocument>(Payload)!; Profile=Document.Provisioning!;
-        Signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read("experiments/4B/release.cms.b64")));
-        Gpu=Read(Profile.Version==1?"experiments/4B/gpu-development.json":"config/capability-v2.json",Profile.GpuPolicySha256);
-        IntegrationBytes=Read("config/integration-v1.json",Profile.IntegrationProfileSha256);
+        Signature=Convert.FromBase64String(System.Text.Encoding.ASCII.GetString(Read(Asset("experiments/4B/release.cms.b64"))));
+        Gpu=Read(Asset(Profile.Version==1?"experiments/4B/gpu-development.json":"config/capability-v2.json"),Profile.GpuPolicySha256);
+        IntegrationBytes=Read(Asset("config/integration-v1.json"),Profile.IntegrationProfileSha256);
         Integration=JsonSerializer.Deserialize<IntegrationProfile>(IntegrationBytes)!;
     }
     internal static byte[] Read(string path,string? digest=null)

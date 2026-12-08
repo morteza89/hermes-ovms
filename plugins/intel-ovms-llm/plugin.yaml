@@ -1,0 +1,7 @@
+name: intel-ovms-llm
+kind: model-provider
+version: 1.0.0
+description: Intel OVMS local model provider with automatic loopback runtime startup and model discovery.
+manifest_version: 2
+python_dependencies:
+  - openai>=2.24.0,<3.0.0

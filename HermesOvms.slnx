@@ -6,7 +6,18 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Configuration/Configuration.csproj" />
+    <Project Path="src/HermesBootstrap/HermesBootstrap.csproj" />
     <Project Path="src/Preview/Preview.csproj" />
+  </Folder>
+  <Folder Name="/src/HermesBootstrap/" />
+  <Folder Name="/src/HermesBootstrap/tests/">
+    <Project Path="src/HermesBootstrap/tests/HermesBootstrap.Tests/HermesBootstrap.Tests.csproj" />
+  </Folder>
+  <Folder Name="/src/Setup/">
+    <Project Path="src/Setup/HermesOvms.Setup.csproj" />
+  </Folder>
+  <Folder Name="/src/Setup/Tests/">
+    <Project Path="src/Setup/Tests/HermesOvms.Setup.Tests.csproj" />
   </Folder>
   <Folder Name="/tests/" />
   <Folder Name="/tests/runtime/" />

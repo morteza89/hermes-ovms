@@ -11,6 +11,15 @@ internal static class SourceChecks
     internal static async Task Run(Inputs inputs)
     {
         inputs.CheckSources();
+        var originalDirectory=Environment.CurrentDirectory;
+        var assetTest=Directory.CreateTempSubdirectory("ovms-assets-test-");
+        try
+        {
+            Environment.CurrentDirectory=assetTest.FullName;
+            new Inputs().CheckSources();
+        }
+        finally{Environment.CurrentDirectory=originalDirectory;assetTest.Delete(true);}
+        Console.WriteLine("PASS pinned inputs resolved independently of working directory.");
         var first=new RuntimeDiscovery.Gpu("GPU.0",new string('1',32),true);var second=new RuntimeDiscovery.Gpu("GPU.1",new string('2',32),true);
         var reassigned=second with {Name="GPU.0"};
         if(RuntimeDiscovery.Select([second,first],second.Uuid)!=second || RuntimeDiscovery.Select([first with {Name="GPU.1"},reassigned],second.Uuid)!=reassigned)throw new IOException("Selected enumeration index rather than stable device.");

@@ -5,21 +5,29 @@ namespace HermesOvms.Installer;
 
 internal sealed class ReleaseGuard : IDisposable
 {
+    // Windows mutexes are recursive per thread, so without this a nested acquire during removal would silently succeed.
+    [ThreadStatic] private static HashSet<string>? removing;
     internal PrivateStageDirectory Directory { get; }
     private readonly Mutex mutex;
-    internal ReleaseGuard(string root)
+    private readonly string? exclusiveName;
+    internal ReleaseGuard(string root, bool exclusive = false)
     {
         Directory = new(root);
         try
         {
-            mutex = new(false, @"Global\HermesOvms-transaction-" + Directory.RootIdentity);
+            var name = Name(Directory.RootIdentity);
+            RejectReentry(name);
+            mutex = new(false, name);
             try { if (!mutex.WaitOne(TimeSpan.FromSeconds(5))) throw new TransactionBusyException(); }
             catch (AbandonedMutexException) { }
             catch { mutex.Dispose(); throw; }
+            if (exclusive) { (removing ??= new(StringComparer.Ordinal)).Add(name); exclusiveName = name; }
         }
         catch { Directory.Dispose(); throw; }
     }
-    public void Dispose() { mutex.ReleaseMutex(); mutex.Dispose(); Directory.Dispose(); }
+    internal static string Name(string rootIdentity) => @"Global\HermesOvms-transaction-" + rootIdentity;
+    internal static void RejectReentry(string name) { if (removing?.Contains(name) == true) throw new TransactionBusyException(); }
+    public void Dispose() { if (exclusiveName != null) removing!.Remove(exclusiveName); mutex.ReleaseMutex(); mutex.Dispose(); Directory.Dispose(); }
 }
 
 internal sealed class ReleaseFloor(string root, string name)

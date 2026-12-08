@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><OutputType>Exe</OutputType><AssemblyName>HermesOvms.Preview</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><RuntimeIdentifiers>win-x64</RuntimeIdentifiers><OutputType>Exe</OutputType><AssemblyName>HermesOvms.Preview</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><ProjectReference Include="../Configuration/Configuration.csproj" /><ProjectReference Include="../Runtime/Runtime.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Content Include="../../config/capability-v2.json;../../config/integration-v1.json;../../config/release-v2.unsigned.json" Link="config/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../config/graphs/llm.pbtxt;../../config/graphs/whisper.pbtxt" Link="config/graphs/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../experiments/4B/release.json;../../experiments/4B/release.cms.b64;../../experiments/4B/gpu-development.json" Link="experiments/4B/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../plugins/intel-ovms-stt/__init__.py;../../plugins/intel-ovms-stt/audio.py;../../plugins/intel-ovms-stt/manager.py;../../plugins/intel-ovms-stt/provider.py;../../plugins/intel-ovms-stt/plugin.yaml" Link="plugins/intel-ovms-stt/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../plugins/intel-ovms-llm/__init__.py;../../plugins/intel-ovms-llm/factory.py;../../plugins/intel-ovms-llm/manager.py;../../plugins/intel-ovms-llm/runtime.py;../../plugins/intel-ovms-llm/transport.py;../../plugins/intel-ovms-llm/plugin.yaml" Link="plugins/intel-ovms-llm/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <PropertyGroup><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile></PropertyGroup>
 </Project>

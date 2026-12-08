@@ -38,8 +38,17 @@ def load_plugin():
     api.TranscriptionProvider = CompatibleProvider
     spec = importlib.util.spec_from_file_location('fixture_ovms_stt', ROOT / '__init__.py')
     package = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {api.__name__: api, spec.name: package}):
+    def fixture_module(name):
+        return name == api.__name__ or name == spec.name or name.startswith(spec.name + '.')
+    previous = {name: module for name, module in sys.modules.items() if fixture_module(name)}
+    sys.modules.update({api.__name__: api, spec.name: package})
+    try:
         spec.loader.exec_module(package)
+    finally:
+        for name in list(sys.modules):
+            if fixture_module(name):
+                del sys.modules[name]
+        sys.modules.update(previous)
     return package
 
 
@@ -216,7 +225,8 @@ class PluginCases(unittest.TestCase):
 
     def test_invalid_or_oversized_response(self):
         for self.reply in (b'{', b'{}', b'[]', b'{"text":null}', b'{"text":22}', b' ' * 65537):
-            self.failure(self.call(), 'Invalid OVMS response.')
+            with self.subTest(reply=self.reply[:32], size=len(self.reply)):
+                self.failure(self.call(), 'Invalid OVMS response.')
 
     def test_silence_result(self):
         self.reply = b'{"text":" "}'

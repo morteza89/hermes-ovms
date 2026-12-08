@@ -39,6 +39,7 @@ public sealed record ServiceDefinition(int Schema, ServiceKind Service, string E
         info.Environment["SystemRoot"] = windows;
         info.Environment["WINDIR"] = windows;
         info.Environment["PATH"] = system;
+        info.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
         foreach (var argument in new[] { "--config_path", GraphConfig, "--rest_bind_address", "127.0.0.1", "--rest_port",
             RestPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "--grpc_bind_address", "127.0.0.1", "--port",
             GrpcPort.ToString(System.Globalization.CultureInfo.InvariantCulture) }) info.ArgumentList.Add(argument);

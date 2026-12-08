@@ -159,7 +159,7 @@ public static class DeploymentTree
         {
             DeploymentWriter.Validate(entry.Path);var path=Path.Combine(root,entry.Path);
             if(entry.Hash==null){if(tx.DirectoryIdentity(path)!=entry.Identity)throw new IOException("Replaced owned directory.");if(remove)tx.DeleteEmptyDirectory(path);}
-            else {if(tx.Identity(path)!=entry.Identity)throw new IOException("Replaced owned file.");using(var file=tx.ExistingFile(path))if(Convert.ToHexString(SHA256.HashData(file))!=entry.Hash)throw new IOException("Edited owned file.");if(remove)tx.DeleteFile(path);}
+            else {if(tx.Identity(path)!=entry.Identity)throw new IOException($"Replaced owned file: {entry.Path}.");using(var file=tx.ExistingFile(path))if(Convert.ToHexString(SHA256.HashData(file))!=entry.Hash)throw new IOException("Edited owned file.");if(remove)tx.DeleteFile(path);}
         }
         if(remove){tx.DeleteFile(journal);tx.DeleteEmptyDirectory(root);}
     }

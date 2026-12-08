@@ -43,7 +43,7 @@ internal static class Workflow
             if(File.ReadAllText(journal+".pending")!="preserve" || JsonSerializer.Deserialize<State>(Inputs.Read(journal))!=state with {Removing=true})throw new IOException("Partial state changed.");
             Console.WriteLine("PASS first create, exclusion, resume, removal transition and pending-write preservation.");
             var home=Directory.CreateDirectory(Path.Combine(temp.FullName,"home")).FullName;
-            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Path.GetFullPath("plugins/intel-ovms-stt"));
+            var config=new ConfigurationManager(new HermesInstallation("unused",home),inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"),Inputs.Asset("plugins/intel-ovms-llm"));
             var sentinel=Path.Combine(home,"user-note.txt");File.WriteAllText(sentinel,"keep");
             for(var cycle=0;cycle<3;cycle++)
             {
@@ -78,9 +78,14 @@ internal static class Workflow
     {
         if(profileVersion!=1)throw new IOException("Stock OVMS does not report the compiled graph's GPU UUID to this launcher. No generation-bound device evidence; capability launch refused.");
     }
-    internal static async Task Execute(string command,Inputs inputs)
+    internal static async Task Execute(string command,Inputs inputs,string? whisperAlias=null,string[]? chatArguments=null,bool ephemeralPorts=false)
     {
         bool installing=command is "install" or "repair";
+        bool removing=command is "rollback" or "uninstall";
+        bool fresh=!Directory.Exists(Root);
+        if(fresh && command!="install")throw new IOException("No developer preview installation.");
+        var authority=inputs.Authority(Root);
+        if(installing)authority.Preflight(inputs.Payload,inputs.Signature);
         if(installing)
         {
             var compatibility=ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu);
@@ -88,8 +93,6 @@ internal static class Workflow
             inputs.CheckSources(); var budget=ProvisioningResources.Measure(Root);
             if(budget.DiskBytes<inputs.Disk || budget.AvailableBytes<inputs.Profile.MinimumAvailableBytes || budget.CommitBytes<inputs.Profile.MinimumCommitBytes)throw new IOException("Insufficient install resources; see plan. No installer state changed.");
         }
-        bool fresh=!Directory.Exists(Root);
-        if(fresh && command!="install")throw new IOException("No developer preview installation.");
         if(fresh)Directory.CreateDirectory(Root);
         var identity=ProvisioningCache.InspectRootIdentity(Root);
         if(fresh && Directory.EnumerateFileSystemEntries(Root).Any() || !fresh && !File.Exists(Journal))throw new IOException("Refusing to adopt unknown preview directory.");
@@ -99,12 +102,11 @@ internal static class Workflow
         var state=fresh ? new State(identity,Inputs.Bootstrap) : JsonSerializer.Deserialize<State>(Inputs.Read(Journal))??throw new InvalidDataException("Invalid preview receipt.");
         if(state.RootId!=identity || state.Digest!=Inputs.Bootstrap || state.Cache!=null && (state.Cache.RequestedView!=ModelView.Publisher || state.Cache.LockSha256!=Inputs.Bootstrap))throw new IOException("Preview identity mismatch.");
         if(fresh)Save(state,false);
-        var authority=inputs.Authority(Root);
-        var targets=authority.Accept(inputs.Payload,inputs.Signature);
+        var targets=removing ? null : authority.Accept(inputs.Payload,inputs.Signature);
         var diagnostics=new JsonDiagnostics(Console.Out);
-        using var downloader=new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromHours(2),diagnostics,3,
+        using var downloader=targets==null ? null : new ArtifactDownloader(targets.Max(target=>target.Artifact.SizeBytes),TimeSpan.FromHours(2),diagnostics,3,
             inputs.Import==null ? new PublisherSources(targets) : new LocalInputs(inputs));
-        var cache=new ProvisioningCache(authority,downloader,diagnostics);
+        var cache=downloader==null ? null : new ProvisioningCache(authority,downloader,diagnostics);
         if(state.HomeId==null && installing)
         {
             if(Directory.Exists(Home))throw new IOException("Unreceipted preview home; not adopted.");
@@ -112,13 +114,13 @@ internal static class Workflow
         }
         if(state.HomeId==null || ProvisioningCache.InspectRootIdentity(Home)!=state.HomeId)throw new IOException("Missing or replaced preview profile; not modified.");
         var detected=installing ? HermesInstallation.Detect(inputs.Integration,Home) : new HermesInstallation("",Home);
-        var config=new ConfigurationManager(detected,inputs.Integration,Path.GetFullPath("plugins/intel-ovms-stt"));
+        var config=new ConfigurationManager(detected,inputs.Integration,Inputs.Asset("plugins/intel-ovms-stt"),Inputs.Asset("plugins/intel-ovms-llm"));
         void Apply(IntegrationAction action){var plan=config.Preview(action);config.Apply(plan);foreach(var notice in plan.Notices)Console.WriteLine(notice);}
         if(command=="verify-installed")
         {
             if(state.Removing || state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("No complete preview installation to verify.");
             var reader=new VerifiedReader(authority,diagnostics);
-            if(state.Cache.Operations.Count!=targets.Count)throw new InvalidDataException("Incomplete artifact receipts.");
+            if(state.Cache.Operations.Count!=targets!.Count)throw new InvalidDataException("Incomplete artifact receipts.");
             foreach(var target in targets){using var verified=await reader.OpenAsync(target,state.Cache.Operations[target.Artifact.Id],ArtifactUse.InspectBytes);}
             using var held=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
             foreach(var action in new[]{IntegrationAction.Register,IntegrationAction.ActivateLlm,IntegrationAction.ActivateStt})
@@ -126,37 +128,108 @@ internal static class Workflow
                 var plan=config.Preview(action);
                 if(plan.Changes.Length!=0 || !plan.Current.TargetRegistered || !plan.Current.MainSelected || !plan.Current.SttSelected)throw new IOException("Isolated profile differs from installed plan.");
             }
-            Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
+            await QwenProvisioner.VerifyAsync(Root,CancellationToken.None);
+            Console.WriteLine($"VERIFIED {targets.Count} signed artifacts, ledger {state.Tree.ManifestSha256}; pinned Qwen 27B snapshot and both LLM aliases; isolated home {Home}; provider, LLM and STT selections and plugin verified. No launch.");return;
+        }
+        if(command=="provision-whisper")
+        {
+            if(state.Removing || state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("No complete preview installation; install or repair first.");
+            Console.WriteLine("Downloading or verifying the optional Whisper large-v3 INT4 model; this can take several minutes.");
+            using var provisioningStop=new CancellationTokenSource();
+            ConsoleCancelEventHandler handler=(_,eventArgs)=>{eventArgs.Cancel=true;provisioningStop.Cancel();};
+            Console.CancelKeyPress+=handler;
+            try {await WhisperProvisioner.EnsureAsync(Root,provisioningStop.Token);}
+            finally {Console.CancelKeyPress-=handler;}
+            Console.WriteLine("Optional Whisper large-v3 INT4 model is ready.");return;
         }
         if(command is "rollback" or "uninstall")
         {
+            // Signed, floor-matched authorization is required even without a cache receipt; the mutex is held through the last receipt write.
+            using var removal=ProvisioningCache.BeginRemoval(authority,identity,inputs.Payload,inputs.Signature,state.Cache);
+            if(!removal.LockSha256.Equals(state.Digest,StringComparison.OrdinalIgnoreCase))throw new IOException("Removal release does not match preview receipt; not modified.");
             if(state.Tree!=null)DeploymentTree.Check(Root,state.Tree);
-            if(!state.Removing)Save(state=state with {Removing=true});
-            Apply(IntegrationAction.Remove);
-            if(state.Enrollment!=null){DeploymentTree.Withdraw(Root,state.Enrollment,state.Tree);Save(state=state with {Tree=null,Enrollment=null});}
-            if(state.Cache!=null){cache.RemoveCached(identity,inputs.Payload,inputs.Signature,state.Cache);Save(state=state with {Cache=null});}
-            Save(state with {Removing=false}); Console.WriteLine("Removed receipted preview content. Kept private control state, release floor and any user profile data. No main-profile changes.");return;
+            if(!state.Removing)removal.Mutate(()=>Save(state=state with {Removing=true}));
+            removal.Mutate(()=>Apply(IntegrationAction.Remove));
+            if(state.Enrollment!=null)removal.Mutate(()=>{DeploymentTree.Withdraw(Root,state.Enrollment,state.Tree);Save(state=state with {Tree=null,Enrollment=null});});
+            if(state.Cache!=null){removal.RemoveCached();removal.Mutate(()=>Save(state=state with {Cache=null}));}
+            removal.Mutate(()=>Save(state with {Removing=false})); Console.WriteLine("Removed receipted preview content. Kept private control state, release floor and any user profile data. No main-profile changes.");return;
         }
         if(state.Removing)throw new IOException("Incomplete removal; resume uninstall or review receipts.");
         if(installing)
         {
-            var cached=await cache.PrepareAsync(identity,inputs.Payload,inputs.Signature,ModelView.Publisher,inputs.IntegrationBytes,inputs.Gpu,[],(approved,_)=>{
+            var cached=await cache!.PrepareAsync(identity,inputs.Payload,inputs.Signature,ModelView.Publisher,inputs.IntegrationBytes,inputs.Gpu,[],(approved,_)=>{
                 if(approved.HermesVersion!=inputs.Integration.CliVersion || approved.RuntimeVersion!=inputs.Integration.OvmsVersion)throw new InvalidDataException("Profile version mismatch.");
             });
             Save(state=state with {Cache=cached});
             if(state.Enrollment==null)Save(state=state with {Enrollment=DeploymentTree.Enroll(Root,identity)});
             var tree=ModelDeployment.Install(Root,state.Enrollment!,authority,inputs.Payload,inputs.Signature,cached,[],Inputs.Read(inputs.Graph(true)),Inputs.Read(inputs.Graph(false)),diagnostics);
             if(state.Tree!=null && state.Tree!=tree)throw new IOException("Deployment receipt changed during repair.");
-            Save(state=state with {Tree=tree});Configure(config);
-            Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
+            Save(state=state with {Tree=tree});
+            Console.WriteLine("Provisioning the default Qwen 27B model (about 16 GB); existing model catalogs are preserved.");
+            await QwenProvisioner.EnsureAsync(Root,CancellationToken.None);
+            Configure(config);
+            Console.WriteLine($"INSTALLED: ledger {tree.ManifestSha256}; publisher view and pinned Qwen 27B. Isolated HERMES_HOME={Home}. Plugin enabled; no service or enrollment started.");return;
         }
         if(state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("Incomplete installation; run repair.");
         RequireStockLaunchPolicy(inputs.Profile.Version);
         if(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches legacy policy.");
         var dir=Path.Combine(Root,"ovms-deployment-v1");
+        if(command=="chat-whisper")
+        {
+            if(whisperAlias==WhisperModelSelection.Int4Alias)
+            {
+                Console.WriteLine("Verifying the optional Whisper large-v3 INT4 model.");
+                await WhisperProvisioner.EnsureAsync(Root,CancellationToken.None);
+            }
+            var selection=WhisperModelSelection.Resolve(Root,whisperAlias!);
+            using var whisperConfig=WhisperModelSelection.PrepareRuntimeConfig(Root,selection);
+            var budget=ProvisioningResources.Measure(Root);
+            if(Math.Min(budget.AvailableBytes,budget.CommitBytes)<(10L<<30))throw new IOException("Insufficient model startup headroom.");
+            var executable=Path.Combine(dir,"ovms","ovms.exe");
+            var whisperService=new ServiceDefinition(1,ServiceKind.Whisper,executable,whisperConfig.Path,new Uri(inputs.Integration.BaseUrl).Port+2,new Uri(inputs.Integration.BaseUrl).Port+3,selection.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
+            var selectedHome=Home;
+            var forwarded=chatArguments??[];
+            if(forwarded is ["--isolated-home",var alternateHome,..var remaining])
+            {
+                if(!Path.IsPathFullyQualified(alternateHome) || !Directory.Exists(alternateHome))throw new IOException("Isolated Hermes home must be an existing absolute directory.");
+                selectedHome=Path.GetFullPath(alternateHome);
+                StockProfile.RequireIsolated(selectedHome,StockProfile.CandidateHomes(key=>key=="HERMES_HOME"?null:Environment.GetEnvironmentVariable(key)));
+                forwarded=remaining;
+            }
+            if(forwarded.Any(argument=>argument is "--profile" or "-p" || argument.StartsWith("--profile=",StringComparison.Ordinal)))throw new ArgumentException("Profile overrides are not supported for enrolled Hermes.");
+            var hermes=HermesInstallation.Detect(inputs.Integration,selectedHome);
+            var package=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(hermes.Cli)!,".."));
+            var workers=Directory.EnumerateDirectories(Path.Combine(package,"tools"),"python-*").Select(path=>Path.Combine(path,"python.exe")).Where(File.Exists).ToArray();
+            if(workers.Length!=1)throw new IOException("Cannot identify the packaged Hermes Python worker.");
+            using var self=Process.GetCurrentProcess();
+            var image=self.MainModule?.FileName??throw new IOException("Cannot identify the Whisper manager.");
+            using var imageFile=File.OpenRead(image);
+            var digest=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(imageFile));
+            using var whisperLease=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
+            await using var supervisor=new ServiceSupervisor(whisperService,new PreviewApproval(whisperService),new RuntimeLog());
+            using var startup=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            await supervisor.StartAsync(startup.Token);
+            var arguments=forwarded is ["--hermes-command",var hermesCommand,..var commandArguments]
+                ? new[]{hermesCommand}.Concat(commandArguments).ToArray()
+                : new[]{"chat"}.Concat(forwarded).ToArray();
+            var launch=new WorkerLaunch(hermes.Cli,arguments,workers[0],selectedHome,digest,TimeSpan.FromMinutes(1)){InteractiveConsole=true};
+            ConsoleCancelEventHandler handler=(_,eventArgs)=>eventArgs.Cancel=true;
+            Console.CancelKeyPress+=handler;
+            try
+            {
+                await using var enrollment=await WorkerEnrollment.StartAsync(supervisor,launch,startup.Token);
+                Console.WriteLine($"Whisper {selection.Alias} ready; Hermes worker enrolled.");
+                await enrollment.Completion;
+            }
+            finally {Console.CancelKeyPress-=handler;await supervisor.StopAsync(CancellationToken.None);}
+            return;
+        }
         var llm=command=="run-llm";int port=new Uri(inputs.Integration.BaseUrl).Port+(llm?0:2);
-        var service=new ServiceDefinition(1,llm?ServiceKind.Llm:ServiceKind.Whisper,Path.Combine(dir,"ovms","ovms.exe"),Path.Combine(dir,llm?"llm.json":"whisper.json"),port,port+1,llm?inputs.Profile.Llm.Alias:inputs.Profile.Whisper.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
-        Console.WriteLine($"Developer preview only: {service.Executable} --config_path {service.GraphConfig}; loopback REST {port}, gRPC {port+1}. Ctrl+C stops. No audio or prompts sent.");
+        var executablePath=Path.Combine(dir,"ovms","ovms.exe");
+        var service=ephemeralPorts
+            ? (llm?SequentialRuntime.Define(inputs.Profile,executablePath,Path.Combine(dir,"llm.json"),Path.Combine(dir,"whisper.json")).Llm:SequentialRuntime.Define(inputs.Profile,executablePath,Path.Combine(dir,"llm.json"),Path.Combine(dir,"whisper.json")).Whisper)
+            : new ServiceDefinition(1,llm?ServiceKind.Llm:ServiceKind.Whisper,executablePath,Path.Combine(dir,llm?"llm.json":"whisper.json"),port,port+1,llm?inputs.Profile.Llm.Alias:inputs.Profile.Whisper.Alias,"GPU",TimeSpan.FromMinutes(2),TimeSpan.FromSeconds(4),0,TimeSpan.FromMilliseconds(100),"preview");
+        Console.WriteLine($"Developer preview only: {service.Executable} --config_path {service.GraphConfig}; loopback REST {service.RestPort}, gRPC {service.GrpcPort}. Ctrl+C stops. No audio or prompts sent.");
         using var lease=DeploymentTree.HoldPublisherPreview(Root,state.Enrollment,Inputs.Bootstrap,state.Tree);
         using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
         var timer=Stopwatch.StartNew();var log=new RuntimeLog();

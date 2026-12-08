@@ -21,6 +21,11 @@ public sealed class WindowsInventory : IMachineInventory
         catch(COMException){result.Add(("Accelerator inventory","WMI unavailable; use OpenVINO enumeration","unknown"));}
         return result;
     }
+    internal static Adapter? ParseVideoController(string? deviceId, string? driverVersion)
+    {
+        var parts = (deviceId ?? "").Split('\\');
+        return parts.Length < 2 ? null : new Adapter(parts[0] + "\\" + parts[1], driverVersion ?? "");
+    }
     public Machine Read()
     {
         dynamic locator = Activator.CreateInstance(Type.GetTypeFromProgID("WbemScripting.SWbemLocator", true)!)!;
@@ -32,9 +37,8 @@ public sealed class WindowsInventory : IMachineInventory
         var adapters = new List<Adapter>();
         foreach (dynamic row in services.ExecQuery("SELECT PNPDeviceID, DriverVersion FROM Win32_VideoController"))
         {
-            string id = (string?)row.PNPDeviceID ?? "";
-            var parts = id.Split('\\');
-            if (parts.Length >= 2) adapters.Add(new Adapter(parts[0] + "\\" + parts[1], (string?)row.DriverVersion ?? ""));
+            var adapter = ParseVideoController((string?)row.Properties_.Item("PNPDeviceID").Value, (string?)row.Properties_.Item("DriverVersion").Value);
+            if (adapter != null) adapters.Add(adapter);
         }
         return new Machine(client ?? throw new InvalidOperationException("Windows product type unavailable."),
             Environment.OSVersion.Version, RuntimeInformation.OSArchitecture, adapters);
