@@ -30,6 +30,9 @@ def ovms_executable() -> Path:
 
 
 def ovms_llm_config() -> Path:
+    additional_config = ovms_root().parent / "ovms-models" / "llm.json"
+    if additional_config.is_file():
+        return additional_config
     return ovms_root() / "llm.json"
 
 
@@ -63,6 +66,7 @@ def ensure_llm_started(timeout_seconds=120) -> bool:
                 "--rest_port", str(REST_PORT),
                 "--grpc_bind_address", HOST,
                 "--port", str(GRPC_PORT),
+                *(["--idle_unload_timeout_seconds", "60"] if config != ovms_root() / "llm.json" else []),
             ],
             cwd=str(executable.parent),
             creationflags=creation_flags,
@@ -110,6 +114,11 @@ def current_aliases_from_config() -> tuple[str, ...]:
     aliases = []
     for item in payload.get("mediapipe_config_list", []):
         name = item.get("name") if isinstance(item, dict) else None
-        if isinstance(name, str) and name:
+        if isinstance(name, str) and name and name not in aliases:
+            aliases.append(name)
+    for item in payload.get("model_config_list", []):
+        config = item.get("config") if isinstance(item, dict) else None
+        name = config.get("name") if isinstance(config, dict) else None
+        if isinstance(name, str) and name and name not in aliases:
             aliases.append(name)
     return tuple(aliases)

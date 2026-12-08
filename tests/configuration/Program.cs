@@ -17,6 +17,8 @@ if(args is ["--interrupt",var target])
     Apply(manager,IntegrationAction.Register);return;
 }
 var root=Directory.CreateTempSubdirectory("ovms-config-").FullName;
+var previousRuntime="0761D346A9A6B18CA027D84F3350CB8957E63EFF80C065B506167AA6B5F58976";
+Check(ConfigurationManager.CanUpgradeLlmRuntime("runtime.py",previousRuntime,true) && !ConfigurationManager.CanUpgradeLlmRuntime("runtime.py",previousRuntime,false) && !ConfigurationManager.CanUpgradeLlmRuntime("runtime.py",new string('0',64),true) && !ConfigurationManager.CanUpgradeLlmRuntime("other.py",previousRuntime,true),"provider upgrade accepts only the registered prior runtime");
 {
     var parent=Directory.CreateTempSubdirectory("ovms-deployment-").FullName;
     try
@@ -111,6 +113,8 @@ try
     Check(File.ReadAllText(config)==baseline && !File.Exists(journal) && !Directory.Exists(Path.Combine(root,"plugins")),"NTFS restart recovery, no partial install");
     manager.Apply(plan);Check(manager.Preview(IntegrationAction.Register).Changes.Length==0,"registration idempotent");
     Check(File.ReadAllText(config).Contains("provider: 'cloud' # selected") && File.ReadAllText(config).Contains("nvidia: {base_url"),"registration leaves selections and providers intact");
+    File.WriteAllText(config,File.ReadAllText(config).Replace("\"base_url\":", "\"base_url\": "));
+    Check(manager.Preview(IntegrationAction.ActivateLlm).Changes.Length>0,"activation accepts equivalent provider JSON formatting");
     Apply(manager,IntegrationAction.ActivateLlm);Apply(manager,IntegrationAction.ActivateStt);Check(File.ReadAllText(config).Contains("provider: custom:intel-ovms-local") && File.ReadAllText(config).Contains("provider: intel-ovms-stt"),"independent LLM and STT activation");
     Apply(manager,IntegrationAction.RestoreSelections);Check(File.ReadAllText(config).Contains("provider: 'cloud' # selected"),"restore original selection and comment");
     Apply(manager,IntegrationAction.Remove);Check(File.ReadAllText(config)==baseline && !File.Exists(journal),"byte-exact removal with unrelated plugins/tools and credentials");

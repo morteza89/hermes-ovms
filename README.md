@@ -28,7 +28,9 @@ Inside Hermes:
 - Use `/model` to select `Intel OVMS local` and a live OVMS alias.
 - Press Ctrl+C to leave chat.
 
-The provider uses `http://127.0.0.1:18082/v1` and discovers the served alias from `/v1/models`. The current model alias is `qwen3.5-4b-int4-ov`.
+The provider uses `http://127.0.0.1:18082/v1` and discovers served aliases from `/v1/models`. The installer stages `qwen3.5-4b-int4-ov`; additional models require separate download and configuration. When `ovms-models/llm.json` exists next to `ovms-deployment-v1`, the provider starts OVMS with that configuration and on-demand model groups. The extra configuration and model files are outside the verified deployment.
+
+Whisper transcription through `intel-ovms-stt` requires an enrolled Hermes worker. A separately served Whisper model is not automatically available through the normal Hermes chat launch.
 
 ## Original developer runbook
 

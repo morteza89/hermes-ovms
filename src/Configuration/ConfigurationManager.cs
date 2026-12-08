@@ -27,12 +27,21 @@ internal sealed class Receipt
 public sealed class ConfigurationManager
 {
     private const string Plugin="intel-ovms-stt";
+    private const string PreviousLlmRuntimeSha256="0761D346A9A6B18CA027D84F3350CB8957E63EFF80C065B506167AA6B5F58976";
+    internal static bool CanUpgradeLlmRuntime(string name,string digest,bool registered) =>
+        name=="runtime.py" && registered && digest==PreviousLlmRuntimeSha256;
     private readonly string home, assets, llmProviderAssets;
     private readonly IntegrationProfile profile;
     internal Action? BeforeCommit {get;set;}
     public ConfigurationManager(HermesInstallation installation,IntegrationProfile profile,string pluginAssets,string? llmProviderAssets=null)
     { profile.Validate(); this.profile=profile;home=Path.GetFullPath(installation.Home);assets=Path.GetFullPath(pluginAssets);llmProviderAssets=llmProviderAssets??Path.Combine(AppContext.BaseDirectory,"plugins","intel-ovms-llm");this.llmProviderAssets=Path.GetFullPath(llmProviderAssets); }
     private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
+    private static bool SameJson(string? left,string? right)
+    {
+        if(left==null || right==null)return left==right;
+        try{return JsonNode.DeepEquals(JsonNode.Parse(left),JsonNode.Parse(right));}
+        catch(JsonException){return false;}
+    }
     public ConfigurationPlan Preview(IntegrationAction action)=>Process(action,null);
     public void Apply(ConfigurationPlan approved)=>Process(approved.Action,approved);
 
@@ -57,12 +66,6 @@ public sealed class ConfigurationManager
         void Set(string key,string after)
         {
             var before=doc.Raw(key);
-            static bool SameJson(string? left,string? right)
-            {
-                if(left==null || right==null)return left==right;
-                try{return JsonNode.DeepEquals(JsonNode.Parse(left),JsonNode.Parse(right));}
-                catch(JsonException){return false;}
-            }
             if(receipt.Values.TryGetValue(key,out var existing) && !SameJson(before,existing.After) && before!=existing.After)throw new IOException("User changed owned setting: "+key);
             if(before==after || SameJson(before,after))return;
             var parent=key.Split('.')[0]; if(doc.Node(parent)==null && !receipt.Parents.Contains(parent))receipt.Parents.Add(parent);
@@ -71,7 +74,7 @@ public sealed class ConfigurationManager
         void Restore(string key)
         {
             if(!receipt.Values.TryGetValue(key,out var value))return;
-            if(doc.Raw(key)!=value.After){if(key=="plugins.enabled" && doc.RemoveMember(key,Plugin))changes.Add("remove STT enable entry only");notes.Add("Preserved user edit: "+key);receipt.Values.Remove(key);return;}
+            if(doc.Raw(key)!=value.After && !SameJson(doc.Raw(key),value.After)){if(key=="plugins.enabled" && doc.RemoveMember(key,Plugin))changes.Add("remove STT enable entry only");notes.Add("Preserved user edit: "+key);receipt.Values.Remove(key);return;}
             doc.Set(key,value.Before);receipt.Values.Remove(key);changes.Add("restore "+key);
         }
         bool Listed(string key)
@@ -128,7 +131,12 @@ public sealed class ConfigurationManager
                     var target=Path.Combine(llmProviderFolder,name);
                     var payload=File.ReadAllBytes(payloadPath);
                     var existing=tx.Read(target);
-                    if(existing!=null && !existing.AsSpan().SequenceEqual(payload))throw new IOException("Existing OVMS model-provider plugin differs: "+name);
+                    observations.Add("llm:"+name+":"+(existing==null?"absent":Hash(existing)));
+                    if(existing!=null && !existing.AsSpan().SequenceEqual(payload))
+                    {
+                        if(!CanUpgradeLlmRuntime(name,Hash(existing),stored!=null && receipt.Values.ContainsKey(providerPath)))throw new IOException("Existing OVMS model-provider plugin differs: "+name);
+                        writes[target]=(existing,payload);changes.Add("upgrade OVMS model provider "+name);
+                    }
                     if(existing==null){writes[target]=(null,payload);changes.Add("install OVMS model provider "+name);}
                 }
             }
@@ -148,7 +156,7 @@ public sealed class ConfigurationManager
         }
         if(action is IntegrationAction.ActivateLlm or IntegrationAction.ActivateStt)
         {
-            if(stored==null || doc.Raw(providerPath)!=registration)throw new InvalidOperationException("Register the reviewed integration first.");
+            if(stored==null || !SameJson(doc.Raw(providerPath),registration))throw new InvalidOperationException("Register the reviewed integration first.");
             if(action==IntegrationAction.ActivateStt)
             {
                 if(!Listed("plugins.enabled") || Listed("plugins.disabled") || doc.Node("stt.enabled") is YamlScalarNode {Value:"false"})throw new IOException("STT disabled by user.");
