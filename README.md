@@ -32,13 +32,14 @@ Follow setup. It installs or reuses Hermes, then downloads OVMS, Qwen 3.5 4B, Qw
 
 ## Use
 
-After setup passes, use **Install Whisper INT4** if you have not already installed the optional INT4 speech model. To start Hermes with local Qwen 4B chat and local Whisper INT4, run this in **PowerShell**:
+After setup passes, open the extracted folder containing `HermesOvms.Setup.exe` in File Explorer. Type `powershell` in the address bar and press Enter. Run these two lines in that window to launch local Qwen 4B chat with the included Whisper Turbo model:
 
 ```powershell
-& "C:\Projects\hermes-ovms\HermesOvms-Windows-x64\preview-bundle\HermesOvms.Preview.exe" chat-whisper --developer-preview --approve-launch whisper-large-v3-int4-ov --provider intel-ovms-local --model qwen3.5-4b-int4-ov
+$env:HERMES_OVMS_DEMO = '1'
+& ".\preview-bundle\HermesOvms.Preview.exe" chat-whisper --developer-preview --approve-launch whisper-large-v3-turbo-fp16-ov --provider intel-ovms-local --model qwen3.5-4b-int4-ov
 ```
 
-The path above assumes you extracted the ZIP into `C:\Projects\hermes-ovms`. If you extracted it elsewhere, change only the quoted executable path. Wait for the Hermes prompt, type `/voice on`, press **Ctrl+B**, speak a short sentence, and press **Ctrl+B** again. Seeing the transcript verifies the voice path. A direct `hermes chat` does not start the Whisper session.
+The first line selects the same developer-demo mode as Setup for this PowerShell session. It does not certify the GPU. For optional Whisper INT4, select **Install Whisper INT4** in Setup and replace `whisper-large-v3-turbo-fp16-ov` in the command with `whisper-large-v3-int4-ov`. Wait for the Hermes prompt, type `/voice on`, press **Ctrl+B**, speak a short sentence, and press **Ctrl+B** again. Seeing the transcript verifies the voice path. A direct `hermes chat` does not start the Whisper session.
 
 Alternatively, launch through Setup:
 
