@@ -1,0 +1,4 @@
+name: intel-ovms-stt
+version: 0.1.0
+kind: backend
+description: Transcribe recorded audio with the bundled Intel OVMS Whisper worker.

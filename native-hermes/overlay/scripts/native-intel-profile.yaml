@@ -1,0 +1,6 @@
+model:
+  provider: intel-ovms-local
+  default: qwen3.5-4b-int4-ov
+stt:
+  enabled: true
+  provider: intel-ovms-stt

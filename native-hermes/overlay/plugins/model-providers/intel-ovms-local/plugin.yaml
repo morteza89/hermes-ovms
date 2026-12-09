@@ -1,0 +1,4 @@
+name: intel-ovms-local
+kind: model-provider
+version: 1.0.0
+description: Local Intel OpenVINO Model Server chat inference on Windows
