@@ -32,19 +32,33 @@ Follow setup. It installs or reuses Hermes, then downloads OVMS, Qwen 3.5 4B, Qw
 
 ## Use
 
-After setup passes, open the extracted folder containing `HermesOvms.Setup.exe` in File Explorer. Type `powershell` in the address bar and press Enter. Run these two lines in that window to launch local Qwen 4B chat with the included Whisper Turbo model:
+### Start Whisper after installation
+
+1. Wait until Setup finishes successfully. Start with **Whisper Turbo**: it is included in the standard install. **Whisper INT4** is optional; select **Install Whisper INT4** and wait for it to finish before choosing that model.
+2. **Easiest launch:** in Setup, select the Whisper model and click **Launch Hermes**. Then skip to **Test your microphone** below. Use only one launch method at a time.
+3. **PowerShell alternative:** open the extracted folder containing `HermesOvms.Setup.exe` in File Explorer. Type `powershell` in the address bar and press Enter. In that window, run **both lines** below as a normal user. They start local Qwen 4B chat with Whisper Turbo regardless of where you extracted the ZIP.
 
 ```powershell
 $env:HERMES_OVMS_DEMO = '1'
 & ".\preview-bundle\HermesOvms.Preview.exe" chat-whisper --developer-preview --approve-launch whisper-large-v3-turbo-fp16-ov --provider intel-ovms-local --model qwen3.5-4b-int4-ov
 ```
 
-The first line selects the same developer-demo mode as Setup for this PowerShell session. It does not certify the GPU. For optional Whisper INT4, select **Install Whisper INT4** in Setup and replace `whisper-large-v3-turbo-fp16-ov` in the command with `whisper-large-v3-int4-ov`. Wait for the Hermes prompt, type `/voice on`, press **Ctrl+B**, speak a short sentence, and press **Ctrl+B** again. Seeing the transcript verifies the voice path. A direct `hermes chat` does not start the Whisper session.
+For installed Whisper INT4, replace only `whisper-large-v3-turbo-fp16-ov` with `whisper-large-v3-int4-ov`. Do not substitute `hermes chat` for `chat-whisper`: it does not start the supervised Whisper service.
 
-Alternatively, launch through Setup:
+### Test your microphone
 
-1. Open setup, select a Whisper model, and click **Launch Hermes**.
-2. In Hermes, type `/model` to switch between the two Qwen models under **Intel OVMS local**, or select a configured hosted provider. Other local models require separate setup. Hosted providers may require credentials and send prompts to their servers.
-3. Type `/voice on` to use Whisper. Press **Ctrl+B** to start or stop recording. To change Whisper models, exit Hermes, select the other model in setup, and launch again.
+1. In the launch window, wait for `Whisper whisper-large-v3-turbo-fp16-ov ready; Hermes worker enrolled.` (INT4 shows its own model name.) This means the service started; it does not yet test the microphone.
+2. At the **Hermes prompt**, not the PowerShell `PS>` prompt, type `/voice on` and press Enter.
+3. Press **Ctrl+B**, say "Testing local voice input", then press **Ctrl+B** again. **Pass:** the words you spoke appear as text in Hermes. If recording starts but you get no speech, check the selected input under Windows **Settings > System > Sound > Input** and desktop app microphone access under **Privacy & security > Microphone**.
+
+### If launch stops
+
+| Message | What to do |
+| --- | --- |
+| PowerShell cannot find the executable | Open PowerShell from the folder containing `HermesOvms.Setup.exe`, not from inside the ZIP or the `preview-bundle` subfolder. |
+| `GPU/driver no longer matches legacy policy` | Run both PowerShell lines in the **same window**, or use **Launch Hermes** in Setup. The first line selects Setup's developer-demo mode for that session; it does not certify the GPU. |
+| `Insufficient model startup headroom` | Close memory-heavy apps and retry. Startup needs at least 10 GiB of available RAM **and** 10 GiB of available Windows commit. Reinstalling the models will not free this memory. |
+
+In Hermes, use `/model` to switch between the two Qwen models under **Intel OVMS local**, or select a configured hosted provider. Hosted providers may require credentials and send prompts to their servers. To change Whisper models, exit Hermes and relaunch with the other Whisper selection.
 
 This is a developer preview, not a production release. The 27B snapshot is pinned separately from the signed development lock, which expires on 18 December 2026. Local OVMS endpoints are unauthenticated. See the [preview documentation](src/Preview/README.md) for limitations.
