@@ -5,6 +5,11 @@ set "HERMES_RUNTIME_DIR=%~dp0home\tools"
 set "HERMES_MANAGED=unofficial-intel"
 set "HERMES_PROFILE="
 set "version="
+set "installed_launch=%LOCALAPPDATA%\Hermes-Intel-Unofficial\Launch Hermes.cmd"
+if not exist "%~dp0current.txt" if exist "%installed_launch%" (
+    call "%installed_launch%" %*
+    exit /b %errorlevel%
+)
 set /p version=<"%~dp0current.txt"
 if not defined version exit /b 1
 set "HERMES_INSTALL_ROOT=%~dp0releases\%version%"
