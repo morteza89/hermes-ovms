@@ -13,4 +13,10 @@ if exist "%HERMES_INSTALL_ROOT%\.hermes\bin\hermes.exe" (
 ) else (
     "%HERMES_INSTALL_ROOT%\.hermes\bin\hermes.cmd" %*
 )
-exit /b %errorlevel%
+set "result=%errorlevel%"
+if not "%result%"=="0" (
+    echo.
+    echo Hermes exited with error code %result%.
+    pause
+)
+exit /b %result%

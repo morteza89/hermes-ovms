@@ -42,6 +42,9 @@ try {
         [IO.Directory]::CreateDirectory($env:HERMES_HOME) | Out-Null
         [IO.File]::Copy((Join-Path $tree 'scripts/native-intel-profile.yaml'),(Join-Path $env:HERMES_HOME 'config.yaml'),$false)
     }
+    foreach ($subdir in @('cron','sessions','logs','logs/curator','memories','pairing','hooks','image_cache','audio_cache','skills')) {
+        [IO.Directory]::CreateDirectory((Join-Path $env:HERMES_HOME $subdir)) | Out-Null
+    }
     function Install-LocalHermes {
         . (Join-Path $tree 'scripts/install.ps1') -HermesHome $env:HERMES_HOME -InstallDir $tree -NonInteractive -SkipBrowser -SkipComputerUse
         Stage-PythonDeps
