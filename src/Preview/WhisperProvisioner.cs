@@ -170,6 +170,13 @@ internal static class WhisperProvisioner
     internal static async Task DownloadAsync(HttpClient client, string stage, string alias, string revision, PinnedModelMember member, CancellationToken token, TimeSpan? timeout = null, Action<long, long>? progress = null, TimeSpan? idleTimeout = null)
     {
         string path = Path.Combine(stage, member.Name);
+        if (Inputs.ImportDirectory() is { } import)
+        {
+            string source = Path.Combine(import, alias, member.Name);
+            CheckPath(source);
+            await OfflineInputs.CopyVerifiedAsync(source, path, member.Size, member.Sha256, token);
+            return;
+        }
         Exception? last = null;
         for (int attempt = 0; attempt < Attempts; attempt++)
         {

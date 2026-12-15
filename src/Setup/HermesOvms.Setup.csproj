@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <Compile Remove="Tests\**\*.cs" />
+    <None Update="Prepare offline inputs.cmd" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\HermesBootstrap\HermesBootstrap.csproj" />

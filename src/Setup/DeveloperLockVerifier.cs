@@ -50,7 +50,8 @@ internal sealed class DeveloperLockVerifier(TimeProvider? clock = null) : IPinne
                 profile.Llm.Revision != integration.Llm.Revision || profile.Whisper.Revision != integration.Whisper.Revision)
                 throw new InvalidDataException("Signed provisioning profile and integration profile disagree.");
             evidence.Add($"Hermes {integration.CliVersion}, OVMS {integration.OvmsVersion}, {integration.Llm.Alias}, {integration.Whisper.Alias}.");
-            return new(true, "Bundled developer lock verified.", evidence, integration);
+            evidence.Add("Developer demo also accepts the locally pinned Hermes 1.0.0 launcher.");
+            return new(true, "Bundled developer lock verified.", evidence, integration.ForDeveloperDemo());
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or FormatException or UnauthorizedAccessException or CryptographicException)
         {

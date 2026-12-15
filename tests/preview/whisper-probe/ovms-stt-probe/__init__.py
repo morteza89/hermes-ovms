@@ -35,7 +35,12 @@ def run(args):
     from agent.transcription_registry import get_provider
     from hermes_cli.config import load_config_readonly
     from hermes_constants import get_hermes_home
-    from tools.transcription_tools import transcribe_audio
+    try:
+        from speech.transcription.transcriber import transcribe_audio
+    except ModuleNotFoundError as error:
+        if error.name not in {'speech', 'speech.transcription', 'speech.transcription.transcriber'}:
+            raise
+        from tools.transcription_tools import transcribe_audio
 
     home = local_path(os.environ.get('HERMES_HOME', ''))
     if home != get_hermes_home().resolve() or not home.is_dir():
