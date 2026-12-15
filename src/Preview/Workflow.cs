@@ -218,6 +218,7 @@ internal static class Workflow
             try
             {
                 await using var enrollment=await WorkerEnrollment.StartAsync(supervisor,launch,startup.Token);
+                if(enrollment.RecoveredRecord is {} recovered)Console.WriteLine($"Recovered stale worker enrollment; previous record saved to {recovered}.");
                 Console.WriteLine($"Whisper {selection.Alias} ready; Hermes worker enrolled.");
                 await enrollment.Completion;
             }

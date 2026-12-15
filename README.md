@@ -53,11 +53,16 @@ For installed Whisper INT4, replace only `whisper-large-v3-turbo-fp16-ov` with `
 
 ### If launch stops
 
+Source builds with stale-enrollment recovery automatically back up an enrollment record left by an interrupted session once its manager and worker are confirmed inactive. This applies to both **Launch Hermes** in Setup and the PowerShell launch command; it does not reinstall models or stop other sessions. The existing `preview-hermes-offline-test-2` release ZIP does not include this fix.
+
 | Message | What to do |
 | --- | --- |
 | PowerShell cannot find the executable | Open PowerShell from the folder containing `HermesOvms.Setup.exe`, not from inside the ZIP or the `preview-bundle` subfolder. |
 | `GPU/driver no longer matches legacy policy` | Run both PowerShell lines in the **same window**, or use **Launch Hermes** in Setup. The first line selects Setup's developer-demo mode for that session; it does not certify the GPU. |
 | `Insufficient model startup headroom` | Close memory-heavy apps and retry. Startup needs at least 10 GiB of available RAM **and** 10 GiB of available Windows commit. Reinstalling the models will not free this memory. |
+| `An existing Hermes worker enrollment is still active` | Close the previous Hermes session, then retry. Do not delete its enrollment record while it is running. |
+| `Cannot acquire the worker enrollment startup lock` | Another launch may be starting. Wait and retry using only one launch method. If it persists, check write access to the isolated Hermes profile. |
+| `Cannot safely inspect the existing worker enrollment` / `Cannot verify the existing Hermes processes` | The record is preserved because automatic recovery cannot establish that it is safe. Check file/process access and report the full error; do not delete the record blindly. |
 
 In Hermes, use `/model` to switch between the two Qwen models under **Intel OVMS local**, or select a configured hosted provider. Hosted providers may require credentials and send prompts to their servers. To change Whisper models, exit Hermes and relaunch with the other Whisper selection.
 

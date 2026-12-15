@@ -31,6 +31,8 @@ internal static class Fixture
         }
         if (args is ["--manager-crash-host", var graphConfig, var restPort, var grpcPort, var modelAlias, var readyFile])
             return await CrashHost(graphConfig, int.Parse(restPort), int.Parse(grpcPort), modelAlias, readyFile);
+        if (args is ["--enrollment-crash-host", var enrollmentConfig, var enrollmentRest, var enrollmentGrpc, var enrollmentAlias, var enrollmentReady, var enrollmentHome])
+            return await CrashHost(enrollmentConfig, int.Parse(enrollmentRest), int.Parse(enrollmentGrpc), enrollmentAlias, enrollmentReady, enrollmentHome);
         if (args is ["--manager-crash-window", var windowConfig, var windowRest, var windowGrpc, var windowAlias, var windowReady])
             return await CrashWindowHost(windowConfig, int.Parse(windowRest), int.Parse(windowGrpc), windowAlias, windowReady);
         if (args is ["--inherit-probe", var probeName, var probeValue]) { Console.Write(Inherited(probeName, probeValue)); return 0; }
@@ -100,13 +102,17 @@ internal static class Fixture
         catch (IOException) { }
     }
 
-    private static async Task<int> CrashHost(string graphConfig, int restPort, int grpcPort, string modelAlias, string readyFile)
+    private static async Task<int> CrashHost(string graphConfig, int restPort, int grpcPort, string modelAlias, string readyFile, string? enrollmentHome = null)
     {
         var config = new ServiceDefinition(1, ServiceKind.Whisper, Environment.ProcessPath!, graphConfig, restPort, grpcPort,
             modelAlias, "GPU", TimeSpan.FromSeconds(4), TimeSpan.FromMilliseconds(500), 0, TimeSpan.FromMilliseconds(180), modelAlias);
         var log = new RuntimeLog();
         await using var manager = new ServiceSupervisor(config, new ExactApproval(config), log);
         await manager.StartAsync(CancellationToken.None);
+        await using var enrollment = enrollmentHome == null ? null : await WorkerEnrollment.StartAsync(manager,
+            new WorkerLaunch(Environment.ProcessPath!, ["--hold"], Environment.ProcessPath!, enrollmentHome,
+                Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath!))), TimeSpan.FromSeconds(10)),
+            CancellationToken.None);
         var observed = manager.ObserveReadyChild(manager.Current!);
         File.WriteAllText(readyFile, observed.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
         await Task.Delay(Timeout.Infinite);
@@ -644,11 +650,112 @@ internal static class Cases
             using var policy = JsonDocument.Parse(File.ReadAllBytes(record));
             Check(policy.RootElement.GetProperty("worker").GetInt32() == worker.Id && policy.RootElement.GetProperty("pid").GetInt32() == Environment.ProcessId &&
                 policy.RootElement.GetProperty("instance").GetString() == enrollment.Instance.ToString("N"));
+            var original = File.ReadAllBytes(record);
+            try
+            {
+                await using var duplicate = await WorkerEnrollment.StartAsync(manager, Launch(home, Environment.ProcessPath!, "--hold"), none);
+                throw new Exception("Accepted a second active worker.");
+            }
+            catch (InvalidOperationException error) { Check(error.Message.Contains("still active")); }
+            Check(File.ReadAllBytes(record).SequenceEqual(original) && !worker.HasExited && Directory.GetFiles(home, "*.bak").Length == 0);
             await Until(() => File.Exists(result));
             Check(File.ReadAllText(result) == $"{manager.Current!.Generation:N} {config.RestPort} {config.ModelAlias} True");
             Check(await ForeignDenied(enrollment.Instance) && !enrollment.Completion.IsCompleted);
         }
         using (launcher) using (worker) Check(launcher.HasExited && worker.HasExited && !File.Exists(record) && manager.Current != null);
+    }
+    private static async Task EnrollmentCrashRecovery()
+    {
+        var config = Definition();
+        var home = Home(); var record = Path.Combine(home, WorkerEnrollment.RecordName);
+        var ready = Path.Combine(home, "manager.ready");
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "--enrollment-crash-host", config.GraphConfig, config.RestPort.ToString(),
+            config.GrpcPort.ToString(), config.ModelAlias, ready, home }) start.ArgumentList.Add(argument);
+        using var host = Process.Start(start)!;
+        try
+        {
+            await Until(() => File.Exists(ready));
+            var original = File.ReadAllBytes(record);
+            using var policy = JsonDocument.Parse(original);
+            using var worker = Process.GetProcessById(policy.RootElement.GetProperty("worker").GetInt32());
+            using var service = Process.GetProcessById(int.Parse(File.ReadAllText(ready)));
+            host.Kill();
+            await Task.WhenAll(host.WaitForExitAsync(), worker.WaitForExitAsync(), service.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(File.ReadAllBytes(record).SequenceEqual(original));
+
+            await using var manager = Manager(config); await manager.StartAsync(none);
+            await using (var recovered = await WorkerEnrollment.StartAsync(manager, Launch(home, Environment.ProcessPath!, "--enrolled-worker"), none))
+            {
+                Check(recovered.RecoveredRecord != null && File.ReadAllBytes(recovered.RecoveredRecord).SequenceEqual(original));
+                await Until(() => File.Exists(Path.Combine(home, "worker.result")));
+                Check(File.ReadAllText(Path.Combine(home, "worker.result")) == $"{manager.Current!.Generation:N} {config.RestPort} {config.ModelAlias} True");
+            }
+            Check(!File.Exists(record) && Directory.GetFiles(home, "*.bak").Length == 1);
+        }
+        finally
+        {
+            if (!host.HasExited) host.Kill();
+            await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+    private static async Task EnrollmentRecoverySafety()
+    {
+        using var exited = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")
+            { UseShellExecute = false, CreateNoWindow = true })!;
+        await exited.WaitForExitAsync();
+        using var self = Process.GetCurrentProcess();
+        foreach (var kind in new[] { ServiceKind.Whisper, ServiceKind.Llm })
+        {
+            var config = Definition(kind); await using var manager = Manager(config); await manager.StartAsync(none);
+            var home = Home(); var record = Path.Combine(home, WorkerEnrollment.RecordNameFor(kind));
+            var launch = Launch(home, Environment.ProcessPath!, "--hold");
+            byte[] Record(int pid, int worker, long created) => JsonSerializer.SerializeToUtf8Bytes(
+                new Dictionary<string, object> { ["version"] = 1, ["pid"] = pid, ["worker"] = worker, ["created"] = created }
+                    .Concat(kind == ServiceKind.Llm ? new Dictionary<string, object> { ["service"] = "llm" } : [])
+                    .ToDictionary(pair => pair.Key, pair => pair.Value));
+            foreach (var active in new[] { Record(Environment.ProcessId, exited.Id, self.StartTime.ToUniversalTime().ToFileTimeUtc()),
+                Record(exited.Id, Environment.ProcessId, 1) })
+            {
+                File.WriteAllBytes(record, active);
+                try
+                {
+                    await using var accepted = await WorkerEnrollment.StartAsync(manager, launch, kind, none);
+                    throw new Exception("Recovered an enrollment with an active owner.");
+                }
+                catch (InvalidOperationException error) { Check(error.Message.Contains("still active")); }
+                Check(File.ReadAllBytes(record).SequenceEqual(active) && Directory.GetFiles(home, "*.bak").Length == 0);
+            }
+            // A reused manager PID is stale only when its creation time differs and the worker is also gone.
+            var reused = Record(Environment.ProcessId, exited.Id, 1);
+            File.WriteAllBytes(record, reused);
+            using (var held = new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                try
+                {
+                    await using var accepted = await WorkerEnrollment.StartAsync(manager, launch, kind, none);
+                    throw new Exception("Recovered an unreadable enrollment.");
+                }
+                catch (InvalidOperationException error) { Check(error.Message.Contains("Cannot safely inspect")); }
+            }
+            Check(File.ReadAllBytes(record).SequenceEqual(reused));
+            var first = WorkerEnrollment.StartAsync(manager, launch, kind, none);
+            try
+            {
+                try
+                {
+                    await using var duplicate = await WorkerEnrollment.StartAsync(manager, launch, kind, none);
+                    throw new Exception("Accepted simultaneous enrollment.");
+                }
+                catch (InvalidOperationException error) { Check(error.Message.Contains("startup lock")); }
+            }
+            finally
+            {
+                await using var recovered = await first;
+                Check(recovered.RecoveredRecord != null && File.ReadAllBytes(recovered.RecoveredRecord).SequenceEqual(reused));
+            }
+            Check(!File.Exists(record) && Directory.GetFiles(home, "*.bak").Length == 1 && Directory.GetFiles(home, "hold-*").Length == 1);
+        }
     }
     [DllImport("kernel32", SetLastError = true)] private static extern bool AllocConsole();
     [DllImport("kernel32", SetLastError = true)] private static extern bool FreeConsole();
@@ -1088,7 +1195,7 @@ internal static class Cases
         try
         {
             foreach (var test in new Func<Task>[] { ExplicitLaunchEnvironment, IdleWorkerRevocation, ReadyAndStop, Deadline, EarlyExits, Cancel, Collision, Independent, SubstitutedListener, Policy, SequentialProvisioning,
-                EnrollmentPrerequisites, EnrolledWorkerLifetime, EnrollmentConsoleModes, EnrolledWorkerEnvironment, WorkerExitRevokes,
+                EnrollmentPrerequisites, EnrolledWorkerLifetime, EnrollmentCrashRecovery, EnrollmentRecoverySafety, EnrollmentConsoleModes, EnrolledWorkerEnvironment, WorkerExitRevokes,
                 LlmKindBinding, LlmEnrolledWorker, LlmStaleGeneration, LlmWorkerExitRevokes, WhisperRejectsLlmFrames,
                 LaunchFailureCleanup, RestartGenerationUnaffected, ManagerCrashReapsDescendants,
                 HandleInheritanceRestricted, SimultaneousLaunchEof, JobMembershipAtCreation, CleanupFaultsStillCloseJob, CrashBeforeResumeReapsChild })

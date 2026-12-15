@@ -57,6 +57,7 @@ public sealed class WorkerEnrollment : IAsyncDisposable
     public int LauncherId => launcher.Id;
     public int WorkerId => worker.Id;
     public Task Completion { get; }
+    public string? RecoveredRecord { get; private init; }
 
     public static string RecordNameFor(ServiceKind kind) => kind switch
     {
@@ -75,7 +76,6 @@ public sealed class WorkerEnrollment : IAsyncDisposable
         if (service.Service != kind) throw new ArgumentException("Worker kind does not match the supervised service.", nameof(kind));
         if (!Environment.Is64BitProcess) throw new PlatformNotSupportedException("Worker enrollment requires a 64-bit manager.");
         var record = Path.Combine(launch.HermesHome, recordName);
-        if (Path.Exists(record)) throw new InvalidOperationException("Existing worker enrollment.");
         using var self = Process.GetCurrentProcess();
         var image = ImagePath(self.SafeHandle);
         if (!string.Equals(Digest(image), launch.ManagerSha256, StringComparison.Ordinal))
@@ -83,6 +83,8 @@ public sealed class WorkerEnrollment : IAsyncDisposable
         long created = CreationTime(self.SafeHandle);
         cancellation.ThrowIfCancellationRequested();
 
+        using var startupLock = AcquireStartupLock(record);
+        var recoveredRecord = RecoverStaleRecord(record, kind);
         var job = CreateJob();
         Process? launcher = null, worker = null;
         try
@@ -95,10 +97,77 @@ public sealed class WorkerEnrollment : IAsyncDisposable
             TerminateJobObject(job, 1); job.Dispose(); launcher?.Dispose(); worker?.Dispose();
             throw;
         }
-        var enrollment = new WorkerEnrollment(service, kind, job, launcher!, worker!, record);
+        var enrollment = new WorkerEnrollment(service, kind, job, launcher!, worker!, record) { RecoveredRecord = recoveredRecord };
         try { enrollment.Publish(image, created, launch.ManagerSha256); }
         catch { await enrollment.DisposeAsync(); throw; }
         return enrollment;
+    }
+
+    private static FileStream AcquireStartupLock(string record)
+    {
+        try { return new FileStream(record + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error)
+        {
+            throw new InvalidOperationException("Cannot acquire the worker enrollment startup lock. Another launch may be starting; wait and retry.", error);
+        }
+    }
+
+    private static string? RecoverStaleRecord(string record, ServiceKind kind)
+    {
+        int managerId, workerId;
+        long created;
+        try
+        {
+            using var stream = new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > 16384) throw new InvalidDataException("Worker enrollment record is too large.");
+            using var document = JsonDocument.Parse(stream);
+            var root = document.RootElement;
+            if (root.GetProperty("version").GetInt32() != 1 ||
+                (kind == ServiceKind.Llm && root.GetProperty("service").GetString() != "llm") ||
+                (kind == ServiceKind.Whisper && root.TryGetProperty("service", out _)))
+                throw new InvalidDataException("Unexpected worker enrollment format.");
+            managerId = root.GetProperty("pid").GetInt32();
+            workerId = root.GetProperty("worker").GetInt32();
+            created = root.GetProperty("created").GetInt64();
+            if (managerId <= 0 || workerId <= 0 || created <= 0)
+                throw new InvalidDataException("Invalid worker enrollment process identity.");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or IOException)
+        {
+            throw new InvalidOperationException("Cannot safely inspect the existing worker enrollment. It has been preserved; check file access or contact support.", error);
+        }
+
+        try
+        {
+            // Legacy records contain only the manager's creation time. Any live worker PID must be preserved.
+            if (ProcessStillRunning(managerId, created) || ProcessStillRunning(workerId, null))
+                throw new InvalidOperationException("An existing Hermes worker enrollment is still active. Close its Hermes session and retry; no processes were stopped.");
+        }
+        catch (Win32Exception error)
+        {
+            throw new InvalidOperationException("Cannot verify the existing Hermes processes. The enrollment has been preserved; check process access and retry.", error);
+        }
+
+        // The startup lock serializes recovery and publication; old launchers cannot overwrite an existing record.
+        var backup = record + ".stale-" + Guid.NewGuid().ToString("N") + ".bak";
+        File.Move(record, backup, overwrite: false);
+        return backup;
+    }
+
+    private static bool ProcessStillRunning(int id, long? created)
+    {
+        using var process = OpenProcess(0x101000, false, id);
+        if (process.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error == 87) return false;
+            throw new Win32Exception(error);
+        }
+        var state = WaitForSingleObject(process, 0);
+        if (state == 0) return false;
+        if (state != 258) throw new Win32Exception();
+        return created == null || CreationTime(process) == created;
     }
 
     private async Task RunAsync(WorkerPipe pipe)
