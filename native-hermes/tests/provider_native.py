@@ -123,6 +123,7 @@ class BundledProvider(unittest.TestCase):
             self.assertEqual(args[4], "127.0.0.1")
             self.assertEqual(args[8], "127.0.0.1")
             self.assertNotEqual(args[6], args[10])
+            self.assertEqual(kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
             return actual_popen([sys._base_executable, "-IB", __file__, "--serve", args[6]], **kwargs)
 
         launch = Mock(side_effect=fixture)
@@ -154,6 +155,31 @@ class BundledProvider(unittest.TestCase):
             with foreign.accept()[0] as peer:
                 peer.settimeout(1)
                 self.assertEqual(peer.recv(1), b"")
+
+    def test_native_child_does_not_rewrite_python_caches(self):
+        actual_popen = subprocess.Popen
+        source = Path(self.temp.name) / "python-import-fixture"
+        source.mkdir()
+        (source / "bytecode_fixture.py").write_text("value = 42\n")
+
+        def fixture(args, **kwargs):
+            return actual_popen(
+                [sys._base_executable, "-S", "-c",
+                 f"import sys; sys.path.insert(0, {str(source)!r}); "
+                 "import bytecode_fixture; print(bytecode_fixture.value)"], **kwargs)
+
+        with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "0"}), \
+                patch.object(self.runtime.subprocess, "Popen", side_effect=fixture):
+            child = self.runtime._launch(self.exe, self.exe.parents[1] / "models/llm.json", 1, 2)
+            try:
+                output, _ = child.communicate(timeout=10)
+                self.assertEqual(child.returncode, 0, output)
+                self.assertEqual(output.strip(), b"42")
+                self.assertFalse((source / "__pycache__").exists())
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=10)
 
     def test_native_exit_diagnostics_are_bounded_and_redacted(self):
         from openai import APIConnectionError

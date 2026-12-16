@@ -162,6 +162,14 @@ function Set-ExactBytes($Path,[byte[]]$Bytes) {
         try { $output.Write($Bytes,0,$Bytes.Length) } finally { $output.Dispose() }
     }
 }
+function Assert-RuntimeIdle($Directory) {
+    foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'ovms.exe'" -ErrorAction Stop)) {
+        if (!$process.ExecutablePath) { throw "Cannot verify OVMS process $($process.ProcessId); close OVMS sessions before retrying cache repair." }
+        if ([IO.Path]::GetFullPath($process.ExecutablePath).StartsWith("$Directory\",[StringComparison]::OrdinalIgnoreCase)) {
+            throw "OVMS is running from this runtime (PID $($process.ProcessId)); close its Hermes session and retry installation. No processes were stopped."
+        }
+    }
+}
 function Expand-Runtime($Zip,$Directory) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
     try {
@@ -169,6 +177,7 @@ function Expand-Runtime($Zip,$Directory) {
         $total = 0L
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $runtimeFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $cacheRepairs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $files = @()
         foreach ($entry in $archive.Entries) {
             $name = $entry.FullName
@@ -193,16 +202,20 @@ function Expand-Runtime($Zip,$Directory) {
         # conflicting files are never removed, even in an unpublished tree.
         foreach ($file in $files) {
             $entry,$path = $file
+            $cache = $entry.FullName -cmatch '^ovms/python/(.+)/__pycache__/([^/]+)\.cpython-[0-9]+(?:\.opt-[12])?\.pyc$'
+            if ($cache) { $cache = $runtimeFiles.Contains((Join-Path $Directory "python\$($Matches[1].Replace('/','\'))\$($Matches[2]).py")) }
             if (![IO.File]::Exists($path)) {
-                if ($published) { throw "Missing runtime file: $path" }
+                if ($cache) { $null = $cacheRepairs.Add($path) }
+                elseif ($published) { throw "Missing runtime file: $path" }
                 continue
             }
-            $length = [IO.FileInfo]::new($path).Length
-            if ($length -gt $entry.Length -or ($published -and $length -ne $entry.Length)) { throw "Conflicting runtime file: $path" }
             $inputStream = $entry.Open()
             $existing = [IO.File]::OpenRead($path)
             try {
                 $null = [HermesOvmsFileIdentity]::SingleLinkId($existing.SafeFileHandle)
+                $length = $existing.Length
+                if ($cache -and $length -ne $entry.Length) { $null = $cacheRepairs.Add($path); continue }
+                if ($length -gt $entry.Length -or ($published -and $length -ne $entry.Length)) { throw "Conflicting runtime file: $path" }
                 $buffer = New-Object byte[] 65536
                 $expected = New-Object byte[] 65536
                 while (($count = $existing.Read($buffer,0,$buffer.Length)) -gt 0) {
@@ -212,13 +225,20 @@ function Expand-Runtime($Zip,$Directory) {
                         if (!$next) { throw "Incomplete archive entry: $($entry.FullName)" }
                         $read += $next
                     }
-                    if ([Convert]::ToBase64String($buffer,0,$count) -cne [Convert]::ToBase64String($expected,0,$count)) { throw "Conflicting runtime file: $path" }
+                    if ([Convert]::ToBase64String($buffer,0,$count) -cne [Convert]::ToBase64String($expected,0,$count)) {
+                        if (!$cache) { throw "Conflicting runtime file: $path" }
+                        $null = $cacheRepairs.Add($path)
+                        break
+                    }
                 }
             } finally { $existing.Dispose(); $inputStream.Dispose() }
         }
+        # Restore only archive-listed caches after all source/native files pass.
+        # Cache contents are never trusted, even when Python regenerated them.
+        if ($cacheRepairs.Count) { Assert-RuntimeIdle $Directory }
         foreach ($file in $files) {
             $entry,$path = $file
-            if (!$published -and (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $entry.Length)) {
+            if ($cacheRepairs.Contains($path) -or (!$published -and (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $entry.Length))) {
                 $inputStream = $entry.Open()
                 try {
                     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -232,6 +252,7 @@ function Expand-Runtime($Zip,$Directory) {
                 } finally { $inputStream.Dispose() }
             }
         }
+        if ($cacheRepairs.Count) { Write-Host "Restored $($cacheRepairs.Count) source-backed Python cache file(s) from the verified OVMS archive." }
         return ,$runtimeFiles
     } finally { $archive.Dispose() }
 }

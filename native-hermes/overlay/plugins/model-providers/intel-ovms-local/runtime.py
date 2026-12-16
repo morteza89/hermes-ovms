@@ -119,7 +119,8 @@ def _launch(executable, config, rest, grpc):
          "--idle_unload_timeout_seconds", "60"],
         cwd=executable.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
-        env={key: value for key, value in os.environ.items() if key.upper() in allowed},
+        env={**{key: value for key, value in os.environ.items() if key.upper() in allowed},
+             "PYTHONDONTWRITEBYTECODE": "1"},
     )
 
 

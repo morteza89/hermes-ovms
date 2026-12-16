@@ -47,6 +47,11 @@ try {
     foreach ($name in @('llm','large','whisper')) { Copy-Item "$production\$name.pbtxt" $scripts }
     Write-File "$work\zip\ovms\ovms.exe" 'fixture executable bytes'
     Write-File "$work\zip\ovms\lib\library.dll" 'fixture library bytes'
+    $cacheRelative = 'python\Lib\site-packages\_distutils_hack\__pycache__\__init__.cpython-314.pyc'
+    $sourceRelative = 'python\Lib\site-packages\_distutils_hack\__init__.py'
+    Write-File "$work\zip\ovms\$sourceRelative" 'fixture pinned Python source'
+    Write-File "$work\zip\ovms\$cacheRelative" 'fixture publisher bytecode'
+    Write-File "$work\zip\ovms\python\Lib\__pycache__\sourceless.cpython-314.pyc" 'fixture sourceless bytecode'
     $null = [IO.Directory]::CreateDirectory($mirror)
     $zip = [IO.Compression.ZipFile]::Open("$mirror\ovms_windows.zip",'Create')
     try {
@@ -151,6 +156,56 @@ try {
         }
     }
 
+    $root = New-Root 'regenerated-cache'
+    Run $root
+    $cache = "$root\runtime\$cacheRelative"
+    $source = "$root\runtime\$sourceRelative"
+    $native = "$root\runtime\ovms.exe"
+    $sourceTime = (Get-Item $source).LastWriteTimeUtc
+    $nativeTime = (Get-Item $native).LastWriteTimeUtc
+    $assetTime = (Get-Item "$root\models\$($paths[1])").LastWriteTimeUtc
+    foreach ($content in @('short', ('x' * 100), ('x' * 'fixture publisher bytecode'.Length), '')) {
+        Write-File $cache $content
+        Run $root
+        Check ([IO.File]::ReadAllText($cache) -ceq 'fixture publisher bytecode') 'Regenerated cache not restored from pinned archive'
+        Run $root
+    }
+    Remove-Item -LiteralPath $cache
+    Run $root
+    Check ((Get-Item $source).LastWriteTimeUtc -eq $sourceTime -and (Get-Item $native).LastWriteTimeUtc -eq $nativeTime -and (Get-Item "$root\models\$($paths[1])").LastWriteTimeUtc -eq $assetTime) 'Cache repair rewrote source, executable or model'
+
+    Write-File $cache 'changed cache'
+    Write-File $source 'modified source'
+    Run $root 'Conflicting runtime file:*'
+    Check ([IO.File]::ReadAllText($cache) -ceq 'changed cache') 'Cache repaired before source verification'
+    Copy-Item "$work\zip\ovms\$sourceRelative" $source
+    $unknown = "$root\runtime\python\Lib\site-packages\_distutils_hack\__pycache__\foreign.cpython-314.pyc"
+    Write-File $unknown 'unrelated bytes'
+    Run $root 'Unexpected file:*'
+    Check ([IO.File]::ReadAllText($unknown) -ceq 'unrelated bytes' -and [IO.File]::ReadAllText($cache) -ceq 'changed cache') 'Unknown cache was ignored or modified'
+    Remove-Item -LiteralPath $unknown
+    $sourceless = "$root\runtime\python\Lib\__pycache__\sourceless.cpython-314.pyc"
+    Write-File $sourceless 'modified sourceless bytecode'
+    Run $root 'Conflicting runtime file:*'
+    Check ([IO.File]::ReadAllText($cache) -ceq 'changed cache') 'Sourceless bytecode was treated as disposable cache'
+    Copy-Item "$work\zip\ovms\python\Lib\__pycache__\sourceless.cpython-314.pyc" $sourceless
+
+    function Get-CimInstance {
+        [CmdletBinding()] param([string]$ClassName,[string]$Filter)
+        [pscustomobject]@{ ProcessId = 12345; ExecutablePath = $native }
+    }
+    try {
+        Run $root 'OVMS is running from this runtime*'
+        Check ([IO.File]::ReadAllText($cache) -ceq 'changed cache') 'Cache changed while runtime was active'
+    } finally { Remove-Item Function:\Get-CimInstance }
+    Run $root
+    Remove-Item -LiteralPath $cache
+    $outside = "$root.outside-cache"
+    Write-File $outside 'outside user bytes'
+    $null = New-Item -ItemType HardLink -Path $cache -Target $outside
+    Run $root '*Refusing multiply-linked file*'
+    Check ([IO.File]::ReadAllText($outside) -ceq 'outside user bytes') 'Cache recovery modified a hardlink target'
+
     $root = New-Root 'foreign'
     $foreign = "$root.partial\notes.part"
     Write-File $foreign 'user data'
@@ -209,7 +264,7 @@ try {
 
     [IO.File]::AppendAllText("$scripts\assets.tsv",'tamper')
     Run (New-Root 'bad-pin') 'SHA-256 mismatch:*'
-    Write-Output 'PASS: locked recovery, allocation/publication/retirement/unlink interruptions with repeated retries, unowned/malformed/stale record preservation, hardlink rejection, partial extraction, reparse/conflict/pin rejection and published reuse'
+    Write-Output 'PASS: locked recovery, interrupted cleanup and repeated retries, source-backed cache repair, active-runtime refusal, unknown/sourceless cache preservation, hardlink/reparse/conflict/pin rejection and published reuse'
 } finally {
     $env:TEMP,$env:TMP = $oldTemp,$oldTmp
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
