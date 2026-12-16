@@ -1,0 +1,4 @@
+# Candidate distributions are prerelease assets; the historical tracked ZIP stays tracked.
+/dist/Hermes-Intel-Unofficial-*.zip
+/dist/hermes-native-src/
+/dist/test-tools/

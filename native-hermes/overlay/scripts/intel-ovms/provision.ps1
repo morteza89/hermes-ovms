@@ -9,6 +9,31 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
+if (!('HermesOvmsFileIdentity' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class HermesOvmsFileIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Information {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out Information info);
+    public static string SingleLinkId(SafeFileHandle file) {
+        Information info;
+        if (!GetFileInformationByHandle(file, out info)) throw new Win32Exception();
+        if (info.Links != 1) throw new IOException("Refusing multiply-linked file");
+        return String.Format("{0:X8}-{1:X8}-{2:X8}", info.Volume, info.IndexHigh, info.IndexLow);
+    }
+}
+'@
+}
 
 function Assert-PlainPath([string]$Path) {
     for ($cursor = $Path; $cursor; $cursor = [IO.Path]::GetDirectoryName($cursor)) {
@@ -30,12 +55,74 @@ function Assert-Asset($Path,$Asset) {
     if ([IO.FileInfo]::new($Path).Length -ne [long]$Asset.Size) { throw "Size mismatch: $Path" }
     Assert-Hash $Path $Asset.Hash
 }
+function Remove-DownloadAllocation($Temp,$Asset,$Target) {
+    $journal = "$Temp.allocation"
+    $retiring = "$journal.retiring"
+    Assert-PlainPath $journal
+    Assert-PlainPath $retiring
+    Assert-PlainPath $Temp
+    if ([IO.Directory]::Exists($Temp)) { throw "Unexpected download directory: $Temp" }
+    if ([IO.File]::Exists($journal) -and [IO.File]::Exists($retiring)) { throw "Conflicting download allocation records: $Temp" }
+    if ([IO.File]::Exists($retiring)) { $journal = $retiring }
+    $record = [IO.File]::ReadAllLines($journal)
+    if ($record.Count -ne 4 -or $record[0] -cne 'HermesIntelOvms download allocation v1' -or
+        $record[1] -cne [IO.Path]::GetFileName($Temp) -or $record[2] -cne $Asset.Hash -or
+        $record[3] -cnotmatch '^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$') { throw "Invalid download allocation: $journal" }
+    if ([IO.File]::Exists($Temp)) {
+        $stream = [IO.File]::Open($Temp,'Open','Read','None')
+        try {
+            if ([HermesOvmsFileIdentity]::SingleLinkId($stream.SafeFileHandle) -cne $record[3]) { throw "Download allocation identity mismatch: $Temp" }
+        } finally { $stream.Dispose() }
+        # Persist cleanup intent atomically before unlinking the allocated file.
+        # A retry can then distinguish completed cleanup from a lost allocation.
+        if ($journal -cne $retiring) {
+            [IO.File]::Move($journal,$retiring)
+            $journal = $retiring
+        }
+        [IO.File]::Delete($Temp)
+    } elseif ($journal -cne $retiring) {
+        # A crash after publication can leave the allocation record behind.
+        Assert-PlainPath $Target
+        $stream = [IO.File]::Open($Target,'Open','Read','None')
+        try {
+            if ([HermesOvmsFileIdentity]::SingleLinkId($stream.SafeFileHandle) -cne $record[3]) { throw "Download allocation identity mismatch: $Target" }
+        } finally { $stream.Dispose() }
+    }
+    [IO.File]::Delete($journal)
+}
+function New-DownloadAllocation($Path,$Asset) {
+    $temp = "$Path.$([guid]::NewGuid().ToString('N')).part"
+    $stream = [IO.File]::Open($temp,'CreateNew','Write','None')
+    $journal = $null
+    try {
+        $identity = [HermesOvmsFileIdentity]::SingleLinkId($stream.SafeFileHandle)
+        $bytes = [Text.Encoding]::UTF8.GetBytes("HermesIntelOvms download allocation v1`n$([IO.Path]::GetFileName($temp))`n$($Asset.Hash)`n$identity")
+        $journal = [IO.File]::Open("$temp.allocation",'CreateNew','Write','None')
+        $journal.Write($bytes,0,$bytes.Length)
+        $journal.Flush($true)
+    } catch {
+        if ($journal) { $journal.Dispose(); [IO.File]::Delete("$temp.allocation") }
+        $stream.Dispose(); [IO.File]::Delete($temp)
+        throw
+    } finally {
+        if ($journal) { $journal.Dispose() }
+        $stream.Dispose()
+    }
+    return $temp
+}
 function Install-Asset($Path,$Asset) {
     Assert-PlainPath $Path
+    if (!$published -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($Path))) {
+        foreach ($journal in [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($Path))) {
+            if ([IO.Path]::GetFileName($journal) -cmatch ('^' + [regex]::Escape([IO.Path]::GetFileName($Path)) + '\.[0-9a-f]{32}\.part\.allocation(\.retiring)?$')) {
+                Remove-DownloadAllocation ($journal -creplace '\.allocation(\.retiring)?$','') $Asset $Path
+            }
+        }
+    }
     if ([IO.File]::Exists($Path)) { Assert-Asset $Path $Asset; return }
     if ($published) { throw "Missing published asset: $Path" }
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
-    $temp = "$Path.$([guid]::NewGuid().ToString('N')).part"
+    $temp = New-DownloadAllocation $Path $Asset
     try {
         $local = $null
         foreach ($mirror in $SourceRoot) {
@@ -45,7 +132,16 @@ function Install-Asset($Path,$Asset) {
             if (!$local) { $local = [IO.Directory]::EnumerateFiles($mirror,"*-$($Asset.Hash).blob") | Select-Object -First 1 }
             if ($local) { break }
         }
-        if ($local) { [IO.File]::Copy($local,$temp) }
+        if ($local) {
+            $inputStream = [IO.File]::OpenRead($local)
+            try {
+                $output = [IO.File]::Open($temp,'Open','Write','None')
+                try {
+                    $null = [HermesOvmsFileIdentity]::SingleLinkId($output.SafeFileHandle)
+                    $inputStream.CopyTo($output)
+                } finally { $output.Dispose() }
+            } finally { $inputStream.Dispose() }
+        }
         elseif ($Offline) { throw "Offline source missing: $($Asset.Path)" }
         else {
             Write-Host "Downloading $($Asset.Path) ($($Asset.Size) bytes)"
@@ -54,14 +150,17 @@ function Install-Asset($Path,$Asset) {
         }
         Assert-Asset $temp $Asset
         [IO.File]::Move($temp,$Path)
-    } finally { [IO.File]::Delete($temp) }
+    } finally { Remove-DownloadAllocation $temp $Asset $Path }
 }
 function Set-ExactBytes($Path,[byte[]]$Bytes) {
     Assert-PlainPath $Path
     if ([IO.File]::Exists($Path)) {
         if ([IO.FileInfo]::new($Path).Length -ne $Bytes.Length -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -cne [Convert]::ToBase64String($Bytes)) { throw "Conflicting file: $Path" }
     } elseif ($published) { throw "Missing published file: $Path" }
-    else { [IO.File]::WriteAllBytes($Path,$Bytes) }
+    else {
+        $output = [IO.File]::Open($Path,'CreateNew','Write','None')
+        try { $output.Write($Bytes,0,$Bytes.Length) } finally { $output.Dispose() }
+    }
 }
 function Expand-Runtime($Zip,$Directory) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
@@ -69,6 +168,8 @@ function Expand-Runtime($Zip,$Directory) {
         if ($archive.Entries.Count -notin (1..6000)) { throw 'Unexpected archive entry count' }
         $total = 0L
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $runtimeFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $files = @()
         foreach ($entry in $archive.Entries) {
             $name = $entry.FullName
             $dir = $name.EndsWith('/')
@@ -82,29 +183,63 @@ function Expand-Runtime($Zip,$Directory) {
             if ($parts.Count -eq 1) { continue }
             $path = Join-Path $Directory ($parts[1..($parts.Length-1)] -join '\')
             Assert-PlainPath $path
-            if ($dir) { if (!$published) { $null = [IO.Directory]::CreateDirectory($path) }; continue }
-            $inputStream = $entry.Open()
-            try {
-                if ($published) {
-                    $sha = [Security.Cryptography.SHA256]::Create()
-                    try { $hash = [BitConverter]::ToString($sha.ComputeHash($inputStream)).Replace('-','') } finally { $sha.Dispose() }
-                    Assert-Hash $path $hash
-                } else {
-                    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-                    $output = [IO.File]::Open($path,'CreateNew','Write','None')
-                    try { $inputStream.CopyTo($output); if ($output.Length -ne $entry.Length) { throw "Incomplete entry: $name" } } finally { $output.Dispose() }
-                }
-                $null = $allowed.Add($path)
-            } finally { $inputStream.Dispose() }
+            if ($dir) { continue }
+            $null = $runtimeFiles.Add($path)
+            $files += ,@($entry,$path)
         }
         if (!$seen.Contains('ovms/ovms.exe')) { throw 'Missing runtime executable' }
+        if ([IO.Directory]::Exists($Directory)) { Assert-Inventory $Directory $runtimeFiles }
+        # Validate all existing bytes before resuming any extraction. Unknown or
+        # conflicting files are never removed, even in an unpublished tree.
+        foreach ($file in $files) {
+            $entry,$path = $file
+            if (![IO.File]::Exists($path)) {
+                if ($published) { throw "Missing runtime file: $path" }
+                continue
+            }
+            $length = [IO.FileInfo]::new($path).Length
+            if ($length -gt $entry.Length -or ($published -and $length -ne $entry.Length)) { throw "Conflicting runtime file: $path" }
+            $inputStream = $entry.Open()
+            $existing = [IO.File]::OpenRead($path)
+            try {
+                $null = [HermesOvmsFileIdentity]::SingleLinkId($existing.SafeFileHandle)
+                $buffer = New-Object byte[] 65536
+                $expected = New-Object byte[] 65536
+                while (($count = $existing.Read($buffer,0,$buffer.Length)) -gt 0) {
+                    $read = 0
+                    while ($read -lt $count) {
+                        $next = $inputStream.Read($expected,$read,$count-$read)
+                        if (!$next) { throw "Incomplete archive entry: $($entry.FullName)" }
+                        $read += $next
+                    }
+                    if ([Convert]::ToBase64String($buffer,0,$count) -cne [Convert]::ToBase64String($expected,0,$count)) { throw "Conflicting runtime file: $path" }
+                }
+            } finally { $existing.Dispose(); $inputStream.Dispose() }
+        }
+        foreach ($file in $files) {
+            $entry,$path = $file
+            if (!$published -and (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -ne $entry.Length)) {
+                $inputStream = $entry.Open()
+                try {
+                    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                    $output = [IO.File]::Open($path,'OpenOrCreate','Write','None')
+                    try {
+                        $null = [HermesOvmsFileIdentity]::SingleLinkId($output.SafeFileHandle)
+                        $output.SetLength(0)
+                        $inputStream.CopyTo($output)
+                        if ($output.Length -ne $entry.Length) { throw "Incomplete entry: $name" }
+                    } finally { $output.Dispose() }
+                } finally { $inputStream.Dispose() }
+            }
+        }
+        return ,$runtimeFiles
     } finally { $archive.Dispose() }
 }
-function Assert-Inventory($Directory) {
-    foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($Directory)) {
+function Assert-Inventory($Directory,$Inventory = $allowed) {
+    foreach ($path in [IO.Directory]::GetFileSystemEntries($Directory)) {
         Assert-PlainPath $path
-        if ([IO.Directory]::Exists($path)) { Assert-Inventory $path }
-        elseif (!$allowed.Contains($path)) { throw "Unexpected file: $path" }
+        if ([IO.Directory]::Exists($path)) { Assert-Inventory $path $Inventory }
+        elseif (!$Inventory.Contains($path)) { throw "Unexpected file: $path" }
     }
 }
 
@@ -147,9 +282,16 @@ try {
         Set-ExactBytes $path ([Text.Encoding]::UTF8.GetBytes(($catalogs[$kind] | ConvertTo-Json -Depth 6 -Compress))); $null = $allowed.Add($path)
     }
     $runtime = Join-Path $work 'runtime'
-    if (!$published -and [IO.Directory]::Exists($runtime)) { throw "Incomplete runtime; inspect and remove $runtime before retry" }
-    Expand-Runtime (Join-Path $work 'ovms_windows.zip') $runtime
+    $staging = Join-Path $work 'runtime.partial'
+    Assert-PlainPath $runtime
+    Assert-PlainPath $staging
+    if (!$published -and [IO.Directory]::Exists($runtime) -and [IO.Directory]::Exists($staging)) { throw 'Conflicting runtime staging directories' }
+    # Older installers extracted directly to runtime; validate/resume those too.
+    $extract = if ($published -or [IO.Directory]::Exists($runtime)) { $runtime } else { $staging }
+    $runtimeFiles = Expand-Runtime (Join-Path $work 'ovms_windows.zip') $extract
+    foreach ($path in $runtimeFiles) { $null = $allowed.Add($path) }
     Assert-Inventory $work
+    if (!$published -and $extract -eq $staging) { [IO.Directory]::Move($staging,$runtime) }
     if (!$published) { [IO.Directory]::Move($work,$Root) }
     Write-Host "Verified native OVMS runtime and models: $Root"
 } finally { $lock.Dispose() }

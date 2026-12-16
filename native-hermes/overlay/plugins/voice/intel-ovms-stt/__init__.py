@@ -23,6 +23,7 @@ class IntelWhisper(TranscriptionProvider):
         self.config = ROOT / "models/whisper.json"
         self.worker = runtime.Worker()
         self.make_client = runtime.make_client
+        self.describe_error = runtime.transcription_error
         atexit.register(self.worker.close)
 
     def list_models(self):
@@ -36,6 +37,7 @@ class IntelWhisper(TranscriptionProvider):
         if model not in (None, MODEL):
             return {**failure, "error": "Unknown bundled Whisper model."}
         options = {"language": language} if language else {}
+        self.worker.last_error = None
         try:
             with Path(file_path).open("rb") as audio, self.make_client(
                 self.executable, self.config, 120, worker=self.worker
@@ -45,7 +47,7 @@ class IntelWhisper(TranscriptionProvider):
                 )
             return {"success": True, "transcript": result.text.strip(), "provider": self.name}
         except Exception as exc:
-            return {**failure, "error": f"Local OVMS Whisper failed ({type(exc).__name__})."}
+            return {**failure, "error": self.describe_error(exc, self.worker)}
 
 
 def register(ctx):

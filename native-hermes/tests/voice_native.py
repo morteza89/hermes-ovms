@@ -40,17 +40,17 @@ def serve(port):
 class NativeVoice(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
+        native = Path(__file__).resolve().parents[1]
+        cls.temp = tempfile.TemporaryDirectory(dir=native.parent / "dist")
         cls.addClassCleanup(cls.temp.cleanup)
         root = Path(cls.temp.name)
-        native = Path(__file__).resolve().parents[1]
-        source = native.parent / "dist/hermes-native-src"
+        source = Path(os.environ.get("HERMES_TEST_SOURCE", native.parent / "dist/hermes-candidate-src"))
         sys.path.insert(0, str(source))
         home = root / "home"
         home.mkdir()
         os.environ.update(HERMES_HOME=str(home), LOCALAPPDATA=str(root),
-                          HERMES_BUNDLED_PLUGINS=str(native / "overlay/plugins"))
-        shutil.copyfile(native / "overlay/scripts/native-intel-profile.yaml", home / "config.yaml")
+                          HERMES_BUNDLED_PLUGINS=str(source / "plugins"))
+        shutil.copyfile(source / "scripts/native-intel-profile.yaml", home / "config.yaml")
         from agent.transcription_registry import get_provider
         from hermes_cli.plugins import discover_plugins
 
@@ -97,6 +97,29 @@ class NativeVoice(unittest.TestCase):
             self.assertIs(provider.worker.child, child)
         provider.worker.close()
         self.assertIsNotNone(child.poll())
+
+    def test_transcription_failure_is_actionable_and_redacted(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        import httpx
+        from openai import BadRequestError
+        from tools.voice_mode import transcribe_recording
+
+        secret = "private-audio-transcript-and-api-key"
+        response = httpx.Response(400, request=httpx.Request("POST", "http://127.0.0.1/v1/audio/transcriptions"))
+        client = Mock()
+        client.audio.transcriptions.create.side_effect = BadRequestError(
+            secret, response=response, body={"message": secret})
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.provider, "is_available", return_value=True))
+            stack.enter_context(patch.object(self.provider, "make_client",
+                                            return_value=unittest.mock.MagicMock(
+                                                __enter__=Mock(return_value=client))))
+            result = transcribe_recording(str(self.wav))
+        self.assertFalse(result["success"])
+        self.assertIn("HTTP 400", result["error"])
+        self.assertIn("audio format", result["error"])
+        self.assertNotIn(secret, str(result))
 
     def test_gpu_voice(self):
         if DEPLOYMENT is None:

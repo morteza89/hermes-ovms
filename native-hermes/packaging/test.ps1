@@ -1,7 +1,7 @@
-param([string]$Package = "$PSScriptRoot/../../dist/Hermes-Intel-Unofficial-e06df9c.zip")
+param([string]$Package = "$PSScriptRoot/../../dist/Hermes-Intel-Unofficial-IsvCandidate.zip")
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$work = Join-Path ([IO.Path]::GetTempPath()) ('hi-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$work = Join-Path "$PSScriptRoot\..\..\dist" ('hi-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $unpacked = Join-Path $work 'package'
 $install = Join-Path $work 'private install'
 $fixture = Join-Path $work 'fixture'
@@ -59,5 +59,14 @@ function Get-BootstrapPython { return (Join-Path $InstallDir 'test-bootstrap.cmd
     Check ([IO.File]::ReadAllText("$install/home/.env") -eq 'test-sentinel') 'Credentials changed'
     & "$install/Launch Hermes.cmd" test-dispatch
     Check ($LASTEXITCODE -eq 23) 'Private launcher did not dispatch to selected release'
-    Write-Output 'PASS: archive overlay, upstream manifest, ownership guard, new profile, reinstall, failed upgrade and launch dispatch'
+    & "$install/Launch Hermes.cmd" --version
+    Check ($LASTEXITCODE -eq 0) 'Private launcher failed successful dispatch'
+    $forward = Join-Path $work 'Hermes-Intel-Unofficial'
+    [IO.Directory]::CreateDirectory($forward) | Out-Null
+    [IO.File]::WriteAllText("$forward\Launch Hermes.cmd", "@if `"%~1`"==`"--version`" exit /b 0`r`n@exit /b 23`r`n")
+    & "$unpacked/Launch Hermes.cmd" test-dispatch
+    Check ($LASTEXITCODE -eq 23) 'ZIP forwarding launcher lost nonzero exit'
+    & "$unpacked/Launch Hermes.cmd" --version
+    Check ($LASTEXITCODE -eq 0) 'ZIP forwarding launcher failed successful dispatch'
+    Write-Output 'PASS: archive overlay, upstream manifest, ownership guard, new profile, reinstall, failed upgrade, direct and forwarding launch exit codes'
 } finally { if ([IO.Directory]::Exists($work)) { Remove-Item -LiteralPath $work -Recurse -Force } }

@@ -1,4 +1,5 @@
-param([switch]$AllowIncomplete,[string]$OutputDirectory = "$PSScriptRoot/../../dist")
+param([switch]$AllowIncomplete,[string]$OutputDirectory = "$PSScriptRoot/../../dist",
+      [string]$Name = 'Hermes-Intel-Unofficial-IsvCandidate')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
@@ -12,7 +13,7 @@ $required = @('scripts/install-native-windows.ps1','scripts/native-intel-profile
 $required += @('plugins/voice/intel-ovms-stt/plugin.yaml','plugins/voice/intel-ovms-stt/__init__.py')
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $overlay $_) -PathType Leaf) })
 if ($missing.Count -and !$AllowIncomplete) { throw "Missing overlay inputs: $($missing -join ', ')" }
-$name = 'Hermes-Intel-Unofficial-e06df9c'
+if ($Name -notmatch '^[A-Za-z0-9-]+$' -or $Name -eq 'Hermes-Intel-Unofficial-e06df9c') { throw 'Choose a distinct candidate archive name; the original distribution is immutable' }
 if ($missing.Count) { $name += '-INCOMPLETE' }
 $work = Join-Path $OutputDirectory ([guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($work) | Out-Null
@@ -29,6 +30,28 @@ try {
     if ($LASTEXITCODE) { throw 'git archive failed' }
     $zip = [IO.Compression.ZipFile]::Open($payload,'Update')
     try {
+        # Keep the upstream archive pinned; apply only this reviewed integration
+        # hunk, failing closed if the upstream streaming interface ever changes.
+        $entry = $zip.GetEntry('agent/turn_api_call.py')
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $before = '    if _base.startswith(("acp://", "acp+tcp://")) or _is_external_process_provider(agent.provider):'
+        $after = @'
+    # External-process auth also admits provider-owned native HTTP clients.
+    from providers import get_provider_profile
+    _profile = get_provider_profile(agent.provider)
+    _http_streaming = (
+        _base.startswith(("http://", "https://"))
+        and getattr(_profile, "supports_http_streaming", False)
+    )
+    if _base.startswith(("acp://", "acp+tcp://")) or (
+        _is_external_process_provider(agent.provider) and not _http_streaming
+    ):
+'@
+        if (($text.Split(@($before),[StringSplitOptions]::None)).Count -ne 2) { throw 'Pinned streaming hunk no longer matches' }
+        $patched = Join-Path $work 'turn_api_call.py'
+        [IO.File]::WriteAllText($patched,$text.Replace($before,$after.Replace("`r`n","`n")),[Text.UTF8Encoding]::new($false))
+        Add-Entry $zip $patched 'agent/turn_api_call.py'
         foreach ($file in (Get-ChildItem -LiteralPath $overlay -Recurse -File -Force | Sort-Object FullName)) {
             $relative = $file.FullName.Substring($overlay.Length+1).Replace('\','/')
             if ($relative -match '(^|/)(\.git|\.env|__pycache__|\.venv)(/|$)|\.pyc$') { throw "Unexpected overlay input: $relative" }
