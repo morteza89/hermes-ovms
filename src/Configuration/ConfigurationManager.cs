@@ -10,6 +10,7 @@ public enum IntegrationAction { Register, ActivateLlm, ActivateStt, RestoreSelec
 public sealed record RoutingSummary(int ProviderCount,bool TargetRegistered,bool MainSelected,bool SttSelected,bool ExplicitFallback,bool AuxiliaryConfigured);
 public sealed record ConfigurationPlan(int Version, IntegrationAction Action, string Approval, RoutingSummary Current, string[] Changes, string[] Notices);
 internal sealed record OwnedValue(string? Before,string After);
+internal sealed record OwnedPlugin(string? Before,string After,string? Identity);
 internal sealed class Receipt
 {
     public int Version {get;set;}=1;
@@ -22,6 +23,12 @@ internal sealed class Receipt
     public bool PluginDirectory {get;set;}
     public bool PluginsDirectory {get;set;}
     public bool ConfigCreated {get;set;}
+    public int NativeOwnershipVersion {get;set;}
+    public EnvironmentOwnership? Environment {get;set;}
+    public Dictionary<string,OwnedPlugin> LlmFiles {get;set;}=[];
+    public bool LlmDirectory {get;set;}
+    public bool ModelProvidersDirectory {get;set;}
+    public bool LegacyNativeHistoryUnknown {get;set;}
 }
 
 public sealed class ConfigurationManager
@@ -30,6 +37,15 @@ public sealed class ConfigurationManager
     private const string PreviousLlmRuntimeSha256="0761D346A9A6B18CA027D84F3350CB8957E63EFF80C065B506167AA6B5F58976";
     internal static bool CanUpgradeLlmRuntime(string name,string digest,bool registered) =>
         name=="runtime.py" && registered && digest==PreviousLlmRuntimeSha256;
+    private static bool CanUpgradeLegacyNative(string name,string digest,bool registered) => registered &&
+        (CanUpgradeLlmRuntime(name,digest,true) || (name,digest) is
+        ("runtime.py","13B7ED85733195118A669006F8026315FB2116B2F58A6BCA158634472C8A3045") or
+        ("runtime.py","CC67914A00C6C8DE4BF069BA17858FE67FDBDE6B5BB9A2D3C30DEBFF87D910FB") or
+        ("__init__.py","4953975A23D2FB7A8CF58D877D533414655E8E88739CFDB4641E7BD56646845F") or
+        ("__init__.py","7D897FC23EE5E5BB26F9AA53A63D2E43E153D9B22677EB550621D9A81B5F42B5") or
+        ("factory.py","75DD7AE588130CE46C51144728C512E42E20CB42E05A8E602ACDB1781FB2E78E") or
+        ("factory.py","6710070E4232C43619A9A4EBF1C00BBC6A87786CF1539604DE146990008F699D") or
+        ("README.md","5A71CD3B9AB1AC8A3E7CF8811836E004612FFF2849CA8F4A8AA06F10AA0F6707"));
     private readonly string home, assets, llmProviderAssets;
     private readonly IntegrationProfile profile;
     internal Action? BeforeCommit {get;set;}
@@ -50,18 +66,29 @@ public sealed class ConfigurationManager
         using var tx=new ProfileTransaction(home);
         var config=Path.Combine(home,"config.yaml"); var journal=Path.Combine(home,".hermes-ovms-ownership-v1.json");
         var plugins=Path.Combine(home,"plugins"); var folder=Path.Combine(plugins,Plugin);
+        var modelProviders=Path.Combine(plugins,"model-providers");
+        var llmProviderFolder=Path.Combine(modelProviders,"intel-ovms-llm");
+        var hasModelProviders=Directory.Exists(modelProviders);var hasLlmFolder=Directory.Exists(llmProviderFolder);
+        if(hasModelProviders)tx.Pin(modelProviders);if(hasLlmFolder)tx.Pin(llmProviderFolder);
         var hasPlugins=Directory.Exists(plugins);var hasFolder=Directory.Exists(folder);
         if(hasPlugins)tx.Pin(plugins);if(hasFolder)tx.Pin(folder);
         var raw=tx.Read(config);var stored=tx.Read(journal);
         var receipt=stored==null?new Receipt{Provider=profile.Provider,WhisperAlias=profile.Whisper.Alias,ConfigCreated=raw==null}:JsonSerializer.Deserialize<Receipt>(stored)??throw new InvalidDataException("Invalid ownership record.");
         string providerPath="providers."+profile.Provider;
+        var hadRegistration=stored!=null && receipt.Values.ContainsKey(providerPath);
         string[] allowed=[providerPath,"plugins.enabled","model.provider","model.default","stt.provider"];
         if(receipt.Version!=1 || receipt.Provider!=profile.Provider || receipt.WhisperAlias!=profile.Whisper.Alias || receipt.Values.Keys.Except(allowed).Any() || receipt.Files.Keys.Except(IntegrationProfile.Members).Any() || receipt.Parents.Except(["plugins","providers","model","stt"]).Any())throw new InvalidDataException("Ownership record incompatible.");
+        string[] nativeMembers=["__init__.py","factory.py","manager.py","plugin.yaml","README.md","runtime.py","transport.py","native.py","enrolled.py"];
+        if(receipt.NativeOwnershipVersion is not (0 or 1) || receipt.LlmFiles.Keys.Except(nativeMembers).Any() ||
+            receipt.Environment?.Values.Keys.Except(EnvironmentOwnership.Keys).Any()==true)throw new InvalidDataException("Native ownership record incompatible.");
         var input=raw??[];var bom=input.AsSpan().StartsWith(new byte[]{239,187,191});var utf8=new UTF8Encoding(false,true);
         var doc=new ProfileDocument(utf8.GetString(input,bom?3:0,input.Length-(bom?3:0)));
         var current=new RoutingSummary((doc.Node("providers") as YamlMappingNode)?.Children.Count??0,doc.Node(providerPath)!=null,(doc.Node("model.provider") as YamlScalarNode)?.Value=="custom:"+profile.Provider,(doc.Node("stt.provider") as YamlScalarNode)?.Value==Plugin,doc.Node("fallback_model") is not (null or YamlSequenceNode {Children.Count:0}),doc.Node("auxiliary")!=null);
         var changes=new List<string>();var notes=new List<string>();var writes=new Dictionary<string,(byte[]? Before,byte[]? After)>();
-        var observations=new List<string>{home,action.ToString(),JsonSerializer.Serialize(profile),Hash(input),stored==null?"absent":Hash(stored),hasFolder.ToString(),hasPlugins.ToString()};
+        var observations=new List<string>{home,action.ToString(),JsonSerializer.Serialize(profile),Hash(input),stored==null?"absent":Hash(stored),hasFolder.ToString(),hasPlugins.ToString(),hasModelProviders.ToString(),hasLlmFolder.ToString()};
+        var envPath=Path.Combine(home,".env");
+        var envExisting=tx.Read(envPath);
+        observations.Add("env:"+(envExisting==null?"absent":Hash(envExisting))+":"+tx.Identity(envPath));
         var registration=JsonSerializer.Serialize(new {base_url=profile.BaseUrl,default_model=profile.Llm.Alias,api_mode="chat_completions",api_key="no-key-required"});
         void Set(string key,string after)
         {
@@ -104,41 +131,58 @@ public sealed class ConfigurationManager
             if(!hasPlugins){receipt.PluginsDirectory=true;changes.Add("create plugins directory");}
             if(!hasFolder){receipt.PluginDirectory=true;changes.Add("create STT directory");}
 
-            var envPath=Path.Combine(home,".env");
-            var envExisting=tx.Read(envPath);
-            var envUtf8=new UTF8Encoding(false,true);
-            var envText=envExisting==null?"":envUtf8.GetString(envExisting).Replace("\r\n","\n").Replace('\r','\n');
-            var envLines=envText.Split('\n').ToList();
-            void SetEnv(string key,string value)
+            if(receipt.Environment!=null && receipt.Environment.Identity!=tx.Identity(envPath))throw new IOException("Environment file was replaced.");
+            var environment=receipt.Environment??new EnvironmentOwnership{Before=envExisting==null?null:Convert.ToBase64String(envExisting)};
+            var envNext=environment.Register(envExisting);
+            if(!envNext.AsSpan().SequenceEqual(envExisting??[]))
             {
-                var prefix=key+"=";
-                var index=envLines.FindIndex(line=>line.StartsWith(prefix,StringComparison.Ordinal));
-                if(index>=0)envLines[index]=prefix+value;else envLines.Add(prefix+value);
+                writes[envPath]=(envExisting,envNext);environment.After=Convert.ToBase64String(envNext);
+                receipt.Environment=environment;changes.Add("set native provider environment");
             }
-            SetEnv("HERMES_OVMS_API_KEY","no-key-required");
-            SetEnv("HERMES_OVMS_BASE_URL","http://127.0.0.1:18082/v1");
-            var envNext=envUtf8.GetBytes(string.Join("\n",envLines.Where(line=>line.Length>0))+"\n");
-            if(!envNext.AsSpan().SequenceEqual(envExisting??[]))writes[envPath]=(envExisting,envNext);
+            if(stored!=null && receipt.NativeOwnershipVersion==0 && (envExisting!=null || hasLlmFolder))receipt.LegacyNativeHistoryUnknown=true;
+            receipt.NativeOwnershipVersion=1;
 
             if(Directory.Exists(llmProviderAssets))
             {
-                var modelProviders=Path.Combine(home,"plugins","model-providers");
-                var llmProviderFolder=Path.Combine(modelProviders,"intel-ovms-llm");
+                if(!hasModelProviders)receipt.ModelProvidersDirectory=true;
+                if(!hasLlmFolder)receipt.LlmDirectory=true;
                 foreach(var payloadPath in Directory.EnumerateFiles(llmProviderAssets,"*",SearchOption.TopDirectoryOnly))
                 {
                     var name=Path.GetFileName(payloadPath);
-                    if(name is "__pycache__")continue;
+                    if(!nativeMembers.Contains(name))throw new InvalidDataException("Unexpected native provider member.");
                     var target=Path.Combine(llmProviderFolder,name);
                     var payload=File.ReadAllBytes(payloadPath);
                     var existing=tx.Read(target);
-                    observations.Add("llm:"+name+":"+(existing==null?"absent":Hash(existing)));
+                    observations.Add("llm:"+name+":"+(existing==null?"absent":Hash(existing))+":"+tx.Identity(target)+":payload:"+Hash(payload));
+                    receipt.LlmFiles.TryGetValue(name,out var owned);
+                    if(owned!=null && (existing==null || owned.After!=Hash(existing) || owned.Identity!=tx.Identity(target)))throw new IOException("User changed native provider member: "+name);
                     if(existing!=null && !existing.AsSpan().SequenceEqual(payload))
                     {
-                        if(!CanUpgradeLlmRuntime(name,Hash(existing),stored!=null && receipt.Values.ContainsKey(providerPath)))throw new IOException("Existing OVMS model-provider plugin differs: "+name);
+                        if(owned==null && !CanUpgradeLegacyNative(name,Hash(existing),hadRegistration))throw new IOException("Existing OVMS model-provider plugin differs: "+name);
                         writes[target]=(existing,payload);changes.Add("upgrade OVMS model provider "+name);
+                        receipt.LlmFiles[name]=new(owned==null?Convert.ToBase64String(existing):owned.Before,Hash(payload),null);
                     }
-                    if(existing==null){writes[target]=(null,payload);changes.Add("install OVMS model provider "+name);}
+                    if(existing==null){writes[target]=(null,payload);receipt.LlmFiles[name]=new(null,Hash(payload),null);changes.Add("install OVMS model provider "+name);}
                 }
+            }
+        }
+        if(action==IntegrationAction.Remove)
+        {
+            if(stored!=null && (receipt.NativeOwnershipVersion==0 || receipt.LegacyNativeHistoryUnknown))
+                notes.Add("Legacy receipt has no complete native ownership history. Untracked native plugin and .env preserved; unknown prior values cannot be restored automatically.");
+            if(receipt.Environment is {} environment)
+            {
+                if(envExisting!=null && environment.Identity==tx.Identity(envPath))
+                {writes[envPath]=(envExisting,environment.Restore(envExisting,notes));changes.Add("restore owned native environment");}
+                else notes.Add("Preserved replaced or absent environment file.");
+            }
+            foreach(var (name,owned) in receipt.LlmFiles)
+            {
+                var target=Path.Combine(llmProviderFolder,name);var existing=tx.Read(target);
+                observations.Add("llm:"+name+":"+(existing==null?"absent":Hash(existing))+":"+tx.Identity(target));
+                if(existing!=null && Hash(existing)==owned.After && tx.Identity(target)==owned.Identity)
+                {writes[target]=(existing,owned.Before==null?null:Convert.FromBase64String(owned.Before));changes.Add("restore native provider "+name);}
+                else notes.Add("Preserved changed, replaced or absent native provider member: "+name);
             }
         }
         foreach(var name in IntegrationProfile.Members)
@@ -197,16 +241,19 @@ public sealed class ConfigurationManager
             if(!hasFolder)tx.MakeDirectory(folder);
             if(Directory.Exists(llmProviderAssets))
             {
-                var modelProviders=Path.Combine(home,"plugins","model-providers");
-                var llmProviderFolder=Path.Combine(modelProviders,"intel-ovms-llm");
                 if(!Directory.Exists(modelProviders))tx.MakeDirectory(modelProviders);
                 if(!Directory.Exists(llmProviderFolder))tx.MakeDirectory(llmProviderFolder);
             }
         }
         foreach(var (path,write) in writes)tx.Change(path,write.Before,write.After);
-        if(action==IntegrationAction.Register){foreach(var name in receipt.Files.Keys)receipt.Identities[name]=tx.Identity(Path.Combine(folder,name))??throw new IOException("Cannot establish plugin ownership.");nextReceipt=JsonSerializer.SerializeToUtf8Bytes(receipt);}
+        if(action==IntegrationAction.Register){
+            foreach(var name in receipt.Files.Keys)receipt.Identities[name]=tx.Identity(Path.Combine(folder,name))??throw new IOException("Cannot establish plugin ownership.");
+            foreach(var name in receipt.LlmFiles.Keys.ToArray())receipt.LlmFiles[name]=receipt.LlmFiles[name] with {Identity=tx.Identity(Path.Combine(llmProviderFolder,name))??throw new IOException("Cannot establish native plugin ownership.")};
+            if(receipt.Environment!=null)receipt.Environment.Identity=tx.Identity(envPath)??throw new IOException("Cannot establish environment ownership.");
+            nextReceipt=JsonSerializer.SerializeToUtf8Bytes(receipt);
+        }
         if(Different(stored,nextReceipt))tx.Change(journal,stored,nextReceipt);
-        if(action==IntegrationAction.Remove){if(hasFolder && receipt.PluginDirectory)tx.DropDirectory(folder);if(hasPlugins && receipt.PluginsDirectory)tx.DropDirectory(plugins);}
+        if(action==IntegrationAction.Remove){if(hasLlmFolder && receipt.LlmDirectory)tx.DropDirectory(llmProviderFolder);if(hasModelProviders && receipt.ModelProvidersDirectory)tx.DropDirectory(modelProviders);if(hasFolder && receipt.PluginDirectory)tx.DropDirectory(folder);if(hasPlugins && receipt.PluginsDirectory)tx.DropDirectory(plugins);}
         BeforeCommit?.Invoke();tx.Commit();return plan;
     }
 }

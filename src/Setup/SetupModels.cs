@@ -64,6 +64,9 @@ internal static class SetupConstants
         Path.Combine("plugins", "intel-ovms-llm", "__init__.py"),
         Path.Combine("plugins", "intel-ovms-llm", "factory.py"),
         Path.Combine("plugins", "intel-ovms-llm", "runtime.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "native.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "manager.py"),
+        Path.Combine("plugins", "intel-ovms-llm", "transport.py"),
         Path.Combine("plugins", "intel-ovms-llm", "plugin.yaml")
     ];
 

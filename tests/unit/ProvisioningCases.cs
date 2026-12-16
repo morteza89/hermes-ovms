@@ -42,7 +42,16 @@ internal static partial class Tests
                 var b390 = new Adapter(@"PCI\VEN_8086&DEV_B080&SUBSYS_891E1043&REV_04", "32.0.101.8860");
                 var b390Machine = new Machine(true, new Version(10,0,22621), Architecture.X64, [b390]);
                 var result = ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine), policy);
-                Require(result == PrerequisiteResult.MatchesConfiguredPolicy);
+                Require(result == PrerequisiteResult.IntelGpuUnqualifiedPreview);
+                Require(ProvisioningAdmission.Inspect(profile, machine, policy) == PrerequisiteResult.MatchesConfiguredPolicy);
+                Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine with { Adapters=[] }), policy) == PrerequisiteResult.MissingIntelGpu);
+                Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine with { Adapters=[new(@"PCI\VEN_10DE&DEV_1234","32.0.101.8860")] }), policy) == PrerequisiteResult.MissingIntelGpu);
+                foreach(var driver in new[]{"","invalid","0.0.0.0"})
+                    Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine with { Adapters=[b390 with {DriverVersion=driver}] }), policy) == PrerequisiteResult.IntelGpuNotQualified);
+                Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine with {Architecture=Architecture.Arm64}), policy) == PrerequisiteResult.UnsupportedArchitecture);
+                Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine with {WindowsClient=false}), policy) == PrerequisiteResult.UnsupportedWindows);
+                Environment.SetEnvironmentVariable("HERMES_OVMS_DEMO", null);
+                Require(ProvisioningAdmission.Inspect(profile, new Fixture(b390Machine), policy) == PrerequisiteResult.IntelGpuNotQualified);
             }
             finally { Environment.SetEnvironmentVariable("HERMES_OVMS_DEMO", prior); }
         });

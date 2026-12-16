@@ -161,7 +161,7 @@ public sealed class ProvisioningCache(ReleaseAuthority authority, ArtifactDownlo
         }
         if (!Enum.IsDefined(view)) throw ReleaseAuthority.Invalid();
         if (view == ModelView.DevelopmentOverlay) VerifiedInput(overlay, profile.CandidateGenerationSha256);
-        if (ProvisioningAdmission.Inspect(profile,inventory,gpuPolicy) != PrerequisiteResult.MatchesConfiguredPolicy) throw new InvalidOperationException("Host not approved by the signed provisioning policy.");
+        if (!ProvisioningAdmission.Admitted(ProvisioningAdmission.Inspect(profile,inventory,gpuPolicy))) throw new InvalidOperationException("Host failed provisioning admission.");
         detectHermes(profile, VerifiedInput(integrationProfile, profile.IntegrationProfileSha256));
         var resources = measure(root.Root);
         if (resources.AvailableBytes < profile.MinimumAvailableBytes || resources.CommitBytes < profile.MinimumCommitBytes ||

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_plugin():
-    spec = importlib.util.spec_from_file_location('ovms_llm_fixture', ROOT / '__init__.py',
+    spec = importlib.util.spec_from_file_location('ovms_llm_fixture', ROOT / 'enrolled.py',
                                                   submodule_search_locations=[str(ROOT)])
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -645,9 +645,9 @@ class TransportCases(OvmsFixture):
                 with self.assertRaises(RuntimeError):
                     TRANSPORT.build_client(self.manager)
         self.assertEqual((self.channel.opened, self.attempts), (0, []))
-        manifest = (ROOT / 'plugin.yaml').read_text(encoding='utf-8')
+        manifest = (ROOT / 'tests' / 'requirements.txt').read_text(encoding='utf-8')
         for name, version in TRANSPORT.PINNED.items():
-            self.assertIn(f'- {name}=={version}', manifest)
+            self.assertIn(f'{name}=={version}', manifest)
 
     def test_non_placeholder_authorization_refused_and_sensitive_headers_stripped(self):
         client, _ = self.client()

@@ -13,16 +13,8 @@ class OvmsProviderProfile(ProviderProfile):
         return list(configured) if configured else None
 
     def create_client(self, **client_kwargs):
-        if not ensure_llm_started():
-            raise RuntimeError("OVMS LLM runtime is unavailable.")
-
-        from openai import OpenAI
-
-        return OpenAI(
-            api_key="no-key-required",
-            base_url=BASE_URL,
-            timeout=client_kwargs.get("timeout", 120),
-        )
+        from .factory import create_client
+        return create_client(**client_kwargs)
 
 
 profile = OvmsProviderProfile(

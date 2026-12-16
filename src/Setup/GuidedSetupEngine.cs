@@ -60,7 +60,7 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
             if (stopped) { Record(StepResult.Skipped(step, "Not run: an earlier step did not pass.")); continue; }
             steps.Report(new(step, StepStatus.Running, "Running...", []));
             StepResult result;
-            try { result = await action(); }
+            try { run.Cancellation.ThrowIfCancellationRequested(); result = await action(); }
             catch (OperationCanceledException) { result = StepResult.Failed(step, "Cancelled."); }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -118,9 +118,14 @@ internal sealed class GuidedSetupEngine(GuidedSetupServices services)
         var evidence = result.StdOut.Where(IsPlanEvidence).Take(12).ToArray();
         if (result.WasCancelled) return StepResult.Failed(SetupStep.Hardware, "Cancelled.", evidence);
         if (result.ExitCode == 0 && !result.ProcessMayRemain && SetupCoordinator.ParseDiscovery(result.StdOut).LooksInstallReady)
-            return StepResult.Passed(SetupStep.Hardware, "Preview admitted this machine's GPU, driver, memory and disk against the signed floors.", evidence);
+            return StepResult.Passed(SetupStep.Hardware, HardwareSummary(result.StdOut), evidence);
         return StepResult.Failed(SetupStep.Hardware, FailureSummary(result), evidence);
     }
+
+    internal static string HardwareSummary(IReadOnlyList<string> lines) =>
+        lines.Any(line => line.StartsWith("GPU policy: IntelGpuUnqualifiedPreview;", StringComparison.Ordinal))
+            ? "Unqualified preview: Intel adapter and driver detected; exact GPU/driver allowlist not matched. Memory and disk floors passed; inference compatibility is untested."
+            : "Configured GPU/driver policy and memory/disk floors passed. Inference compatibility is not established by preflight.";
 
     private async Task<StepResult> StageAsync(Run run)
     {

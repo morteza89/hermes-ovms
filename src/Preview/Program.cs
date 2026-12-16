@@ -44,7 +44,8 @@ try
     var resources=ProvisioningResources.Measure(Inputs.Root);
     Console.WriteLine($"GPU policy: {gpu}; OVMS {inputs.Profile.RuntimeVersion}; publisher view only\nLLM {inputs.Profile.Llm.Repository}@{inputs.Profile.Llm.Revision}\nSTT {inputs.Profile.Whisper.Repository}@{inputs.Profile.Whisper.Revision}");
     Console.WriteLine($"Destination: {Inputs.Root}\nVerified-input cache: {inputs.Size:N0} bytes; additional pinned Qwen 27B: {QwenProvisioningManifest.Size:N0} bytes; estimated conservative free-space requirement: {inputs.Disk:N0}; free: {resources.DiskBytes:N0}\nAvailable RAM: {resources.AvailableBytes:N0}; commit headroom: {resources.CommitBytes:N0}; signed minima: {inputs.Profile.MinimumAvailableBytes:N0}/{inputs.Profile.MinimumCommitBytes:N0}");
-    if(gpu!=PrerequisiteResult.MatchesConfiguredPolicy)throw new InvalidOperationException("Not admitted by this release's provisioning policy. This is not a runtime capability result.");
+    if(!ProvisioningAdmission.Admitted(gpu))throw new InvalidOperationException("Not admitted by this release's provisioning policy. This is not a runtime capability result.");
+    if(gpu==PrerequisiteResult.IntelGpuUnqualifiedPreview)Console.WriteLine("UNQUALIFIED PREVIEW: Intel display adapter and driver detected; exact signed GPU/driver allowlist not matched. OpenVINO compatibility and inference are untested.");
     inputs.CheckSources();
     var scratch=Directory.CreateTempSubdirectory("ovms-preview-plan-");
     try
@@ -73,12 +74,7 @@ internal sealed class Inputs
     internal readonly IntegrationProfile Integration;
     internal long Size=>Document.Targets.Sum(member=>member.Size);
     internal long Disk=>checked(Math.Max(Profile.MinimumDiskBytes,checked(2*Size+(3L<<30)))+QwenProvisioningManifest.Size);
-    internal static string? ImportDirectory()
-    {
-        if(Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT") is {Length:>0} selected)return selected;
-        var adjacent=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","offline-inputs"));
-        return Directory.Exists(adjacent)?adjacent:null;
-    }
+    internal static string? ImportDirectory()=>OfflineInputFiles.ImportDirectory();
     internal readonly string? Import=ImportDirectory();
     internal string Member(ReleaseTarget member)
     {

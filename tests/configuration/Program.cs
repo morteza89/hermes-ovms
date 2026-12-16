@@ -148,5 +148,52 @@ try
     File.WriteAllText(config,"# existing comment without newline");Denied(()=>manager.Preview(IntegrationAction.Register),"unrepresentable append rejected before writes");
     File.WriteAllText(config,"providers:\n  intel-ovms-local: {}\n");Denied(()=>manager.Preview(IntegrationAction.Register),"provider collision denied");
     var fresh=Directory.CreateDirectory(Path.Combine(root,"fresh")).FullName;var empty=new ConfigurationManager(new("fixture",fresh),profile,assets);Apply(empty,IntegrationAction.Register);Apply(empty,IntegrationAction.Remove);Check(!Directory.EnumerateFileSystemEntries(fresh).Any(),"fresh profile fully removed");
+    var nativeAssets=Path.GetFullPath("plugins/intel-ovms-llm");
+    foreach(var scenario in new[]{"fresh","overrides","owned-upgrade","later-edits","replaced","unmanaged","legacy"})
+    {
+        var home=Directory.CreateDirectory(Path.Combine(root,"native-"+scenario)).FullName;
+        var nativeManager=new ConfigurationManager(new("fixture",home),profile,assets,nativeAssets);
+        var env=Path.Combine(home,".env");var nativeFolder=Path.Combine(home,"plugins","model-providers","intel-ovms-llm");
+        const string before="# keep formatting\r\nHERMES_OVMS_API_KEY=previous-key\r\n\r\nHERMES_OVMS_BASE_URL=https://old.example/v1\r\nOTHER=original\r\n";
+        if(scenario!="fresh")File.WriteAllText(env,before);
+        if(scenario=="unmanaged"){Directory.CreateDirectory(nativeFolder);File.Copy(Path.Combine(nativeAssets,"runtime.py"),Path.Combine(nativeFolder,"runtime.py"));}
+        Apply(nativeManager,IntegrationAction.Register);
+        if(scenario=="owned-upgrade")
+        {
+            var updated=Directory.CreateDirectory(Path.Combine(root,"updated-native-assets")).FullName;
+            foreach(var file in Directory.EnumerateFiles(nativeAssets))File.Copy(file,Path.Combine(updated,Path.GetFileName(file)));
+            File.AppendAllText(Path.Combine(updated,"factory.py"),"\n# fixture upgrade\n");
+            var upgrading=new ConfigurationManager(new("fixture",home),profile,assets,updated);
+            var upgradePlan=upgrading.Preview(IntegrationAction.Register);
+            File.AppendAllText(Path.Combine(updated,"factory.py"),"# later fixture payload edit\n");
+            Denied(()=>upgrading.Apply(upgradePlan),"changed native upgrade payload invalidates approval");
+            Apply(upgrading,IntegrationAction.Register);
+        }
+        if(scenario=="later-edits")
+        {
+            File.AppendAllText(env,"# user-added\r\n");
+            File.WriteAllText(env,File.ReadAllText(env).Replace("HERMES_OVMS_API_KEY=no-key-required","HERMES_OVMS_API_KEY=user-key"));
+            File.AppendAllText(Path.Combine(nativeFolder,"runtime.py"),"# user edit");
+        }
+        if(scenario=="replaced")
+        {
+            File.Move(env,env+".old");File.Copy(env+".old",env);
+            var plugin=Path.Combine(nativeFolder,"runtime.py");File.Move(plugin,plugin+".old");File.Copy(plugin+".old",plugin);
+        }
+        if(scenario=="legacy")
+        {
+            var receiptPath=Path.Combine(home,".hermes-ovms-ownership-v1.json");
+            var legacy=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(receiptPath))!.AsObject();
+            foreach(var key in new[]{"NativeOwnershipVersion","Environment","LlmFiles","LlmDirectory","ModelProvidersDirectory","LegacyNativeHistoryUnknown"})legacy.Remove(key);
+            File.WriteAllText(receiptPath,legacy.ToJsonString());
+            Check(nativeManager.Preview(IntegrationAction.Remove).Notices.Any(note=>note.Contains("unknown prior values")),"legacy native history is explicitly unrecoverable");
+        }
+        Apply(nativeManager,IntegrationAction.Remove);
+        if(scenario=="fresh")Check(!Directory.EnumerateFileSystemEntries(home).Any(),"fresh native plugin and environment fully removed");
+        if(scenario=="overrides")Check(File.ReadAllText(env)==before && !Directory.Exists(nativeFolder),"prior environment overrides restored byte-exactly");
+        if(scenario=="owned-upgrade")Check(File.ReadAllText(env)==before && !Directory.Exists(nativeFolder),"owned native upgrade retains original removal ownership");
+        if(scenario=="later-edits")Check(File.ReadAllText(env).Contains("HERMES_OVMS_API_KEY=user-key") && File.ReadAllText(env).Contains("HERMES_OVMS_BASE_URL=https://old.example/v1") && File.ReadAllText(env).Contains("# user-added") && File.ReadAllText(Path.Combine(nativeFolder,"runtime.py")).EndsWith("# user edit"),"later native edits preserved while unchanged owned values restore");
+        if(scenario is "replaced" or "unmanaged" or "legacy")Check(File.Exists(Path.Combine(nativeFolder,"runtime.py")) && File.Exists(env),"native "+scenario+" files not adopted or deleted");
+    }
 }
 finally {Directory.Delete(root,true);}

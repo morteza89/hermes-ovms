@@ -35,7 +35,7 @@ internal static class Tests
 
     internal static async Task RunAsync()
     {
-        foreach (var test in new Func<string, Task>[] { InstallAndReuse, ExistingGraphGeneration, ExistingConfig, TamperedSnapshot, TamperedGraph, InvalidConfig, WrongConfigPath, BadRedirect, BadDownload, Retry, StalledDownload, Cancelled, FailedGraph, QwenInstallAndReuse, QwenTamperedSnapshot, QwenConflictPreserved, QwenBadGraph })
+        foreach (var test in new Func<string, Task>[] { InstallAndReuse, OfflineImport, ExistingGraphGeneration, ExistingConfig, TamperedSnapshot, TamperedGraph, InvalidConfig, WrongConfigPath, BadRedirect, BadDownload, Retry, StalledDownload, Cancelled, FailedGraph, QwenInstallAndReuse, QwenTamperedSnapshot, QwenConflictPreserved, QwenBadGraph })
         {
             string root = Path.Combine(Path.GetTempPath(), "whisper-provisioning-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -76,6 +76,28 @@ internal static class Tests
         await WhisperProvisioner.EnsureAsync(root, default, dependencies);
         Check(http.Count == 2 && graphs == 1 && File.ReadAllText(Config(root)) == config, "Reuse changed existing data or repeated work.");
         Check(!Directory.EnumerateDirectories(Path.Combine(root, "ovms-models"), ".whisper-stage-*").Any(), "Staging directory leaked.");
+    }
+
+    private static async Task OfflineImport(string root)
+    {
+        var before=Environment.GetEnvironmentVariable("HERMES_OVMS_IMPORT");
+        var import=Directory.CreateDirectory(Path.Combine(root,"import"));
+        var source=Directory.CreateDirectory(Path.Combine(import.FullName,Alias));
+        var stage=Directory.CreateDirectory(Path.Combine(root,"stage"));
+        File.WriteAllBytes(Path.Combine(source.FullName,"model.bin"),Data);
+        var http=new FakeHttp(_=>throw new Exception("Offline imports must not fall back to the network."));
+        using var client=new HttpClient(http);
+        try
+        {
+            Environment.SetEnvironmentVariable("HERMES_OVMS_IMPORT",import.FullName);
+            await WhisperProvisioner.DownloadAsync(client,stage.FullName,Alias,"fixture",Members[0],default);
+            Check(File.ReadAllBytes(Path.Combine(stage.FullName,"model.bin")).SequenceEqual(Data),"Offline bytes differ.");
+            File.Delete(Path.Combine(stage.FullName,"model.bin"));
+            File.WriteAllBytes(Path.Combine(source.FullName,"model.bin"),new byte[Data.Length]);
+            await Fails(()=>WhisperProvisioner.DownloadAsync(client,stage.FullName,Alias,"fixture",Members[0],default));
+            Check(http.Count==0,"Bad offline input fell back to network.");
+        }
+        finally{Environment.SetEnvironmentVariable("HERMES_OVMS_IMPORT",before);}
     }
 
     private static async Task QwenInstallAndReuse(string root)

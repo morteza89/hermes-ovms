@@ -12,7 +12,7 @@ This directory contains a standalone Windows GUI setup foundation for Hermes + O
 - It installs the native `intel-ovms-local` model-provider plugin into the isolated Hermes home. The provider starts OVMS and discovers live `/v1/models` aliases; `/model` switching is performed inside Hermes.
 - It can run preview loopback OVMS readiness checks after staging, but live chat remains a demo until provider runtime approval is fully qualified.
 - It must **not** be presented as production qualification.
-- `install` and `repair` are not download-free: after confirmation they may download about 5.35 GB (46 signed files), write an isolated `HERMES_HOME`, and select a stock, unauthenticated local HTTP chat endpoint. If that home is launched, prompts could reach a different local listener. Do not use it for private prompts.
+- `install` and `repair` are not download-free: after confirmation they may download about 21.3 GB (46 signed files plus the separately pinned 27B snapshot), write an isolated `HERMES_HOME`, and select an unauthenticated local HTTP chat endpoint. Native chat verifies its held child's connected socket before sending requests; this developer preview is still not a general confidentiality boundary.
 
 ## What It Does
 
@@ -20,7 +20,7 @@ This directory contains a standalone Windows GUI setup foundation for Hermes + O
   - Clear preview warning banner.
   - Explicit scope warning that this is not production and not inference readiness evidence.
   - Action selection for `demo install`, `discover`, `verify-inputs`, `plan`, `install`, `repair`, `verify-installed`, `rollback`, `uninstall`.
-  - A one-click demo workflow that detects/reuses stock Hermes, launches Windows App Installer protocol consent when Hermes is absent, stages OVMS/models, configures isolated `HERMES_HOME`, and starts loopback OVMS.
+  - A guided workflow started by **Run setup**, with separate default-No confirmations for missing Hermes installation, payload install/repair, and loopback readiness launches. Opening the form does not start setup. Declining stops subsequent steps; retry starts a fresh review.
   - Explicit user confirmation prompts before operations that may download, install, repair, rollback, or uninstall preview-owned state.
   - Responsive status and live stdout/stderr logging.
   - User cancellation confirmation that warns about abrupt termination and waits for bounded cleanup confirmation.
@@ -76,6 +76,8 @@ $env:NUGET_PACKAGES = "$env:USERPROFILE\.nuget\packages\"
 ```
 
 ## Test
+
+The Windows-only test project is self-contained `win-x64` so consent-form tests and sanitized child processes do not depend on a machine-wide .NET desktop runtime.
 
 ```powershell
 $dotnet = "$env:LOCALAPPDATA\Temp\hermes-ovms-dotnet-sdk-10.0.404\dotnet.exe"

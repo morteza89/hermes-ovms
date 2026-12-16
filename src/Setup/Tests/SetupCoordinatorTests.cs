@@ -7,6 +7,15 @@ namespace HermesOvms.Setup.Tests;
 
 public sealed class SetupCoordinatorTests
 {
+    [Fact]
+    public void HardwareSummary_DistinguishesUnqualifiedInventoryFromPolicyMatch()
+    {
+        var relaxed=GuidedSetupEngine.HardwareSummary(["GPU policy: IntelGpuUnqualifiedPreview; OVMS fixture"]);
+        Assert.Contains("allowlist not matched", relaxed);
+        Assert.Contains("untested", relaxed);
+        Assert.DoesNotContain("signed floors", relaxed);
+        Assert.Contains("Configured GPU/driver policy", GuidedSetupEngine.HardwareSummary(["GPU policy: MatchesConfiguredPolicy; OVMS fixture"]));
+    }
     [Theory]
     [InlineData(true, "run-llm")]
     [InlineData(false, "run-whisper")]

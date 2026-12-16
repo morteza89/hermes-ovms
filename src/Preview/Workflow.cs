@@ -89,7 +89,7 @@ internal static class Workflow
         if(installing)
         {
             var compatibility=ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu);
-            if(compatibility!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException($"{compatibility}: see plan for detected hardware IDs and driver versions. No installation started.");
+            if(!ProvisioningAdmission.Admitted(compatibility))throw new IOException($"{compatibility}: see plan for detected hardware IDs and driver versions. No installation started.");
             inputs.CheckSources(); var budget=ProvisioningResources.Measure(Root);
             if(budget.DiskBytes<inputs.Disk || budget.AvailableBytes<inputs.Profile.MinimumAvailableBytes || budget.CommitBytes<inputs.Profile.MinimumCommitBytes)throw new IOException("Insufficient install resources; see plan. No installer state changed.");
         }
@@ -172,7 +172,7 @@ internal static class Workflow
         }
         if(state.Tree==null || state.Enrollment==null || state.Cache==null)throw new IOException("Incomplete installation; run repair.");
         RequireStockLaunchPolicy(inputs.Profile.Version);
-        if(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)!=PrerequisiteResult.MatchesConfiguredPolicy)throw new IOException("GPU/driver no longer matches legacy policy.");
+        if(!ProvisioningAdmission.Admitted(ProvisioningAdmission.Inspect(inputs.Profile,new WindowsInventory(),inputs.Gpu)))throw new IOException("GPU/driver failed admission; see plan for detected hardware and driver.");
         var dir=Path.Combine(Root,"ovms-deployment-v1");
         if(command=="chat-whisper")
         {

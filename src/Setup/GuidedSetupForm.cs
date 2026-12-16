@@ -11,6 +11,7 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
     internal const string Banner = "DEVELOPER PREVIEW DEMO: uses the existing developer-signed lock on this machine only. It is not a production installer or qualification. Success is shown only when every check below passes.";
 
     private readonly GuidedSetupEngine _engine;
+    private readonly Func<string,string,bool> _confirm;
     private readonly string? _previewPath;
     private readonly BoundedUiLogBuffer _log = new(MaxLogCharacters);
     private readonly Queue<string> _pending = new();
@@ -40,9 +41,11 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
     internal const string TurboAlias = "whisper-large-v3-turbo-fp16-ov";
     internal const string Int4Alias = "whisper-large-v3-int4-ov";
 
-    internal GuidedSetupForm(Func<IUserConsent, GuidedSetupEngine> engineFactory)
+    internal GuidedSetupForm(Func<IUserConsent, GuidedSetupEngine> engineFactory, Func<string,string,bool>? confirm = null)
     {
         _engine = engineFactory(this);
+        _confirm = confirm ?? ((title,message) => MessageBox.Show(this, message, title, MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         _previewPath = BundledPreviewLocator.TryResolve(AppContext.BaseDirectory);
         Text = "Hermes + OVMS Setup (Developer Preview Demo)";
         MinimumSize = new Size(940, 700);
@@ -53,7 +56,6 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
         _logTimer.Start();
         FormClosing += OnFormClosing;
         FormClosed += (_, _) => _logTimer.Dispose();
-        Shown += async (_, _) => await StartAsync();
     }
 
     private void BuildLayout()
@@ -96,13 +98,13 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
         _headline.MaximumSize = new Size(900, 0);
         _headline.Padding = new Padding(0, 8, 0, 8);
         _headline.Font = new Font(Font, FontStyle.Bold);
-        _headline.Text = "Starting...";
+        _headline.Text = "Ready to check this machine. Install, repair and service launch each require your confirmation.";
         root.Controls.Add(_headline, 0, 3);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        _run.Text = "Run setup again";
+        _run.Text = "Run setup";
         _run.AutoSize = true;
-        _run.Enabled = false;
+        _run.Enabled = true;
         _run.Click += async (_, _) => await StartAsync();
         _cancel.Text = "Cancel";
         _cancel.AutoSize = true;
@@ -405,13 +407,19 @@ internal sealed class GuidedSetupForm : Form, IUserConsent
         }
     }
 
-    public Task<bool> ConfirmAsync(ConsentKind kind, string title, string message, CancellationToken cancellationToken)
+    public async Task<bool> ConfirmAsync(ConsentKind kind, string title, string message, CancellationToken cancellationToken)
     {
-        // Demo setup has one user-facing entry point and proceeds automatically.
-        // Windows App Installer may still display its own package consent UI.
-        if (cancellationToken.IsCancellationRequested) return Task.FromResult(false);
-        Enqueue($"Automatic demo decision: {title}; {kind}.");
-        return Task.FromResult(true);
+        if (cancellationToken.IsCancellationRequested || IsDisposed || Disposing) return false;
+        try
+        {
+            var approved = await InvokeAsync(() =>
+                !cancellationToken.IsCancellationRequested &&
+                _confirm(title,message), cancellationToken);
+            approved &= !cancellationToken.IsCancellationRequested;
+            Enqueue($"{kind}: {(approved ? "approved" : "declined")}.");
+            return approved;
+        }
+        catch (OperationCanceledException) { return false; }
     }
 
     private void Enqueue(string message)

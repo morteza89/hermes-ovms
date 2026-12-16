@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../src/Preview/OfflineInputFiles.cs" Link="OfflineInputFiles.cs" />
     <Compile Include="../../../src/Preview/WhisperProvisioner.cs" Link="WhisperProvisioner.cs" />
     <Compile Include="../../../src/Preview/WhisperProvisioningManifest.cs" Link="WhisperProvisioningManifest.cs" />
     <Compile Include="../../../src/Preview/WhisperModelSelection.cs" Link="WhisperModelSelection.cs" />

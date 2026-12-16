@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import atexit
 import os
+import socket
 import subprocess
+import threading
 import time
-import urllib.request
 from pathlib import Path
 
 
@@ -12,6 +14,8 @@ HOST = "127.0.0.1"
 REST_PORT = 18082
 GRPC_PORT = 18083
 BASE_URL = f"http://{HOST}:{REST_PORT}/v1"
+_gate = threading.RLock()
+_owned = None
 
 
 def ovms_root() -> Path:
@@ -37,71 +41,114 @@ def ovms_llm_config() -> Path:
 
 
 def ovms_is_ready(timeout=1.0) -> bool:
+    return bool(_ready_aliases(timeout))
+
+
+def _ready_aliases(timeout):
     try:
-        with urllib.request.urlopen(BASE_URL + "/models", timeout=timeout) as response:
-            return response.status == 200
+        expected = current_aliases_from_config()
+        if not expected or _owned is None or not _owned.valid():
+            return ()
+        with owned_http_client(timeout) as client:
+            response = client.get(BASE_URL + "/models")
+            if response.status_code != 200 or len(response.content) > 1024 * 1024:
+                return ()
+            payload = response.json()
+        items = payload.get("data", []) if isinstance(payload, dict) else []
+        aliases = tuple(dict.fromkeys(item["id"] for item in items
+                                     if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]))
+        return aliases if set(expected).issubset(aliases) and _owned.valid() else ()
     except Exception:
-        return False
+        return ()
 
 
 def ensure_llm_started(timeout_seconds=120) -> bool:
-    if ovms_is_ready():
-        return True
+    global _owned
+    from .native import OwnedProcess, fingerprint, launch_lock
 
-    executable = ovms_executable()
-    config = ovms_llm_config()
-    if not executable.is_file() or not config.is_file():
+    with _gate:
+        try:
+            with launch_lock(ovms_root(), timeout_seconds):
+                if _owned is not None:
+                    if ovms_is_ready():
+                        return True
+                    if not _owned.valid():
+                        stop_owned()
+                    return False
+                executable = ovms_executable()
+                config = ovms_llm_config()
+                if not executable.is_file() or not config.is_file() or not current_aliases_from_config():
+                    return False
+                # Never adopt or stop an existing listener, even if its aliases look correct.
+                for port in (REST_PORT, GRPC_PORT):
+                    with socket.socket() as probe:
+                        probe.settimeout(0.25)
+                        if probe.connect_ex((HOST, port)) == 0:
+                            return False
+                generation = fingerprint(executable, config)
+                creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+                process = subprocess.Popen(
+                    [
+                        str(executable),
+                        "--config_path", str(config),
+                        "--rest_bind_address", HOST,
+                        "--rest_port", str(REST_PORT),
+                        "--grpc_bind_address", HOST,
+                        "--port", str(GRPC_PORT),
+                        *(["--idle_unload_timeout_seconds", "60"] if config != ovms_root() / "llm.json" else []),
+                    ],
+                    cwd=str(executable.parent),
+                    creationflags=creation_flags,
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    _owned = OwnedProcess(process, executable, config, generation)
+                    deadline = time.monotonic() + timeout_seconds
+                    while time.monotonic() < deadline and process.poll() is None:
+                        if ovms_is_ready():
+                            return True
+                        time.sleep(0.25)
+                finally:
+                    if _owned is None:
+                        _stop_process(process)
+                stop_owned()
+        except (OSError, ValueError):
+            stop_owned()
         return False
 
-    creation_flags = 0
-    if os.name == "nt":
-        creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
 
-    try:
-        subprocess.Popen(
-            [
-                str(executable),
-                "--config_path", str(config),
-                "--rest_bind_address", HOST,
-                "--rest_port", str(REST_PORT),
-                "--grpc_bind_address", HOST,
-                "--port", str(GRPC_PORT),
-                *(["--idle_unload_timeout_seconds", "60"] if config != ovms_root() / "llm.json" else []),
-            ],
-            cwd=str(executable.parent),
-            creationflags=creation_flags,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return False
+def _stop_process(process):
+    if process.poll() is None:
+        process.terminate()  # Popen retains this child's Windows process handle, not a rediscovered PID.
+        process.wait(timeout=5)
 
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        if ovms_is_ready():
-            return True
-        time.sleep(0.25)
-    return False
+
+def stop_owned():
+    global _owned
+    with _gate:
+        owner, _owned = _owned, None
+        if owner is not None:
+            try:
+                _stop_process(owner.process)
+            finally:
+                owner.close()
+
+
+def owned_http_client(timeout=120):
+    from .native import http_client
+    with _gate:
+        if _owned is None or not _owned.valid():
+            raise RuntimeError("Native OVMS process is not owned by this worker.")
+        return http_client(_owned, REST_PORT, timeout)
 
 
 def model_aliases(timeout=3.0) -> tuple[str, ...]:
-    if not ensure_llm_started(timeout_seconds=int(timeout)):
-        return ()
+    with _gate:
+        return _ready_aliases(timeout) if ensure_llm_started(timeout_seconds=timeout) else ()
 
-    try:
-        with urllib.request.urlopen(BASE_URL + "/models", timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        items = payload.get("data", []) if isinstance(payload, dict) else []
-        aliases = []
-        for item in items:
-            model_id = item.get("id") if isinstance(item, dict) else None
-            if isinstance(model_id, str) and model_id and model_id not in aliases:
-                aliases.append(model_id)
-        return tuple(aliases)
-    except Exception:
-        return ()
+
+atexit.register(stop_owned)
 
 
 def current_aliases_from_config() -> tuple[str, ...]:
