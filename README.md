@@ -78,6 +78,7 @@ Source builds with stale-enrollment recovery automatically back up an enrollment
 | --- | --- |
 | PowerShell cannot find the executable | Open PowerShell from the folder containing `HermesOvms.Setup.exe`, not from inside the ZIP or the `preview-bundle` subfolder. |
 | `GPU/driver failed admission` | Check the actual Windows host, Intel display adapter and installed driver in `plan`. The demo switch only relaxes the exact allowlist; it cannot replace missing hardware or certify compatibility. |
+| `COMException Unspecified error` at `WindowsInventory.Read` during repair | Update this candidate branch and rebuild. The hardware recheck now uses explicit WMI property access after asynchronous work; retrying the older build does not fix this error. |
 | `OVMS LLM runtime is unavailable` | Close your earlier native chat/readiness session and retry. An occupied port is never adopted or stopped by this plugin. Report persistent failures; do not kill an unidentified listener. |
 | `Insufficient model startup headroom` | Close memory-heavy apps and retry. Startup needs at least 10 GiB of available RAM **and** 10 GiB of available Windows commit. Reinstalling the models will not free this memory. |
 | `An existing Hermes worker enrollment is still active` | Close the previous Hermes session, then retry. Do not delete its enrollment record while it is running. |

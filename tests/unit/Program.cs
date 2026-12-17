@@ -20,6 +20,18 @@ internal static partial class Tests
         {
             var snapshot = new WindowsInventory().Read();
             Console.WriteLine($"Windows client={snapshot.WindowsClient}; build={snapshot.Version.Build}; arch={snapshot.Architecture}; video controllers={snapshot.Adapters.Count}");
+            Task.Run(async () =>
+            {
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    await Task.Delay(10);
+                    var repeated = new WindowsInventory().Read();
+                    Require(repeated.WindowsClient == snapshot.WindowsClient && repeated.Version == snapshot.Version &&
+                        repeated.Architecture == snapshot.Architecture &&
+                        repeated.Adapters.OrderBy(adapter => adapter.HardwareId).SequenceEqual(snapshot.Adapters.OrderBy(adapter => adapter.HardwareId)));
+                }
+            }).GetAwaiter().GetResult();
+            Console.WriteLine("PASS repeated inventory after asynchronous continuations");
             return 0;
         }
         if (args.Length != 0) return 2;

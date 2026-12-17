@@ -32,7 +32,8 @@ public sealed class WindowsInventory : IMachineInventory
         dynamic services = locator.ConnectServer(".", @"root\cimv2");
         bool? client = null;
         foreach (dynamic row in services.ExecQuery("SELECT ProductType FROM Win32_OperatingSystem"))
-            client = Convert.ToInt32(row.ProductType) == 1;
+            // Use WMI's property collection rather than apartment-sensitive dynamic member binding.
+            client = Convert.ToInt32(row.Properties_.Item("ProductType").Value) == 1;
 
         var adapters = new List<Adapter>();
         foreach (dynamic row in services.ExecQuery("SELECT PNPDeviceID, DriverVersion FROM Win32_VideoController"))
